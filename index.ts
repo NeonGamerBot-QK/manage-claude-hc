@@ -47,7 +47,13 @@ async function pollHqTransactions(): Promise<void> {
 
 async function runDailyChecks(): Promise<void> {
     try {
-        await checkMonthlyPayments(TEST_MODE ? TEST_EMAIL : undefined, DRY_RUN, SKIP_SLACK);
+        const summary = await checkMonthlyPayments(TEST_MODE ? TEST_EMAIL : undefined, DRY_RUN, SKIP_SLACK);
+        if (!summary) return;
+
+        const paidEmails = summary.paid.flatMap((p) => p.claudeUserEmails);
+        console.log(`[daily] ${summary.updatedCount} payment record(s) updated for ${summary.month}`);
+        console.log(`[daily] Paid now (${paidEmails.length}): ${paidEmails.join(", ") || "none"}`);
+        console.log(`[daily] Still missing payment (${summary.missing.length} payee(s))`);
     } catch (err) {
         console.error("[daily] Billing check error:", err);
     }

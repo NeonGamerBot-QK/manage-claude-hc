@@ -2,7 +2,7 @@ import { getRecords, getRecord, createRecords, updateRecords } from "./airtable"
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
 import { getHqDonationLink, getHqDonations, getHqTransactions, getOrgName } from "./hcb";
-import type { HcbDonation, HcbTransaction } from "./hcb";
+import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
 const BILLING_DAY = parseInt(process.env.BILLING_DAY ?? "1", 10);
@@ -40,6 +40,19 @@ interface PaymentRecord {
     demoted: boolean;
 }
 
+interface PayeeOutcome {
+    payee: Payee;
+    updated: boolean;
+    paid: boolean;
+}
+
+export interface MonthlyPaymentsSummary {
+    month: string;
+    updatedCount: number;
+    paid: Payee[];
+    missing: Payee[];
+}
+
 function parsePayee(record: Airtable.Record<Airtable.FieldSet>, emailById: Map<string, string>): Payee {
     const claudeUserIds = (record.fields["Claude Users"] as string[]) ?? [];
     return {
@@ -72,6 +85,14 @@ function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): Payment
 function currentMonthLabel(): string {
     const now = new Date();
     return `${now.toLocaleString("en-US", { month: "long" })} ${now.getFullYear()}`;
+}
+
+// A couple of days before the 1st, to absorb timezone slop between our local "start of month"
+// and HCB's timestamps — isSameMonth() does the real filtering once we have the data.
+function paymentLookbackStart(): Date {
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    return new Date(startOfMonth.getTime() - 2 * 24 * 60 * 60 * 1000);
 }
 
 // Falls back to the group's first Claude User when no lead payee is explicitly set,
@@ -316,8 +337,8 @@ async function processPayee(
     transactions: HcbTransaction[],
     dryRun = false,
     skipSlack = dryRun
-): Promise<void> {
-    if (rawPayee.claudeUserIds.length === 0) return;
+): Promise<PayeeOutcome | undefined> {
+    if (rawPayee.claudeUserIds.length === 0) return undefined;
 
     const payee: Payee = { ...rawPayee, payingSlackId: await resolveSlackId(rawPayee) };
 
@@ -326,8 +347,10 @@ async function processPayee(
     if (!payment) {
         const detected = await detectPayment(payee, month, donations, transactions);
         await createPaymentRecord(payee, month, detected, dryRun, skipSlack);
-        return;
+        return { payee, updated: true, paid: Boolean(detected) };
     }
+
+    let recordUpdated = false;
 
     if (!payment.paid) {
         const detected = await detectPayment(payee, month, donations, transactions);
@@ -341,30 +364,64 @@ async function processPayee(
                 console.log(`[billing] ${payee.label}: detected payment ${detected.id} for ${month}`);
             }
             payment = { ...payment, paid: true };
+            recordUpdated = true;
         }
     }
 
     if (payment.paid) {
         console.log(`[billing] ${payee.label}: paid for ${month}`);
+        return { payee, updated: recordUpdated, paid: true };
+    }
+
+    if (payment.demoted) return { payee, updated: false, paid: false };
+
+    const afterEscalation =
+        payment.lateOne && payment.lateTwo ? payment : await escalateLate(payee, payment, month, dryRun, skipSlack);
+    if (afterEscalation !== payment) recordUpdated = true;
+
+    if (afterEscalation.lateOne && afterEscalation.lateTwo) {
+        await deactivate(payee, afterEscalation, month, dryRun, skipSlack);
+        recordUpdated = true;
+    }
+
+    return { payee, updated: recordUpdated, paid: false };
+}
+
+/**
+ * Every time a linked transaction resolves to a real payment source, record it —
+ * a "Transfer from X" names the HCB org that's actually paying and gets written to
+ * the org's "HCB Source Org" field (never overwriting an already-curated value); a
+ * "Donation from X" is a personal donor, not an HCB org, so there's nothing to set
+ * there — just note it for whoever's watching the script run.
+ */
+export async function recordHcbSourceOrg(orgId: string, orgLabel: string, source: PaymentSource | undefined): Promise<void> {
+    if (!source) return;
+
+    if (source.kind === "donation") {
+        console.log(`Linked transaction is a personal donation from "${source.name}" — not an HCB org, leaving "HCB Source Org" as-is.`);
         return;
     }
 
-    if (payment.demoted) return;
-
-    const updated =
-        payment.lateOne && payment.lateTwo ? payment : await escalateLate(payee, payment, month, dryRun, skipSlack);
-
-    if (updated.lateOne && updated.lateTwo) {
-        await deactivate(payee, updated, month, dryRun, skipSlack);
+    const orgRecord = await getRecord(ORGS_TABLE, orgId);
+    if (orgRecord.fields["HCB Source Org"]) {
+        console.log(`"${orgLabel}" already has an "HCB Source Org" on file — leaving it as "${orgRecord.fields["HCB Source Org"]}".`);
+        return;
     }
+
+    await updateRecords(ORGS_TABLE, [{ id: orgId, fields: { "HCB Source Org": source.name } }]);
+    console.log(`Set "HCB Source Org" for "${orgLabel}" to "${source.name}".`);
 }
 
 export function isBillingDay(): boolean {
     return new Date().getDate() === BILLING_DAY;
 }
 
-export async function checkMonthlyPayments(onlyEmail?: string, dryRun = false, skipSlack = dryRun): Promise<void> {
-    if (!isBillingDay()) return;
+export async function checkMonthlyPayments(
+    onlyEmail?: string,
+    dryRun = false,
+    skipSlack = dryRun
+): Promise<MonthlyPaymentsSummary | undefined> {
+    if (!isBillingDay()) return undefined;
 
     const modeLabel = dryRun ? " (DRY RUN)" : skipSlack ? " (Slack DMs suppressed)" : "";
     console.log(`[billing] Running monthly payment check${modeLabel}`);
@@ -384,7 +441,17 @@ export async function checkMonthlyPayments(onlyEmail?: string, dryRun = false, s
     }
 
     const month = currentMonthLabel();
-    const [donations, transactions] = await Promise.all([getHqDonations(), getHqTransactions()]);
-    await Promise.all(payees.map((p) => processPayee(p, month, donations, transactions, dryRun, skipSlack)));
+    const since = paymentLookbackStart();
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+    const outcomes = (
+        await Promise.all(payees.map((p) => processPayee(p, month, donations, transactions, dryRun, skipSlack)))
+    ).filter((o): o is PayeeOutcome => o !== undefined);
     console.log(`[billing] Done — processed ${payees.length} payees for ${month}`);
+
+    return {
+        month,
+        updatedCount: outcomes.filter((o) => o.updated).length,
+        paid: outcomes.filter((o) => o.paid).map((o) => o.payee),
+        missing: outcomes.filter((o) => !o.paid).map((o) => o.payee),
+    };
 }

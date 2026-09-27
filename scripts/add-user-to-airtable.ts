@@ -1,7 +1,7 @@
-import { input, select, confirm, search } from "@inquirer/prompts";
-import { getRecords, getRecord, createRecords, updateRecords } from "../modules/airtable";
-import { getHqTransactions, classifyPaymentSource } from "../modules/hcb";
-import type { HcbTransaction, PaymentSource } from "../modules/hcb";
+import { input, select, confirm } from "@inquirer/prompts";
+import { getRecords, createRecords } from "../modules/airtable";
+import { promptForPaymentProof } from "../modules/hcb";
+import { recordHcbSourceOrg } from "../modules/billing";
 
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
@@ -57,44 +57,6 @@ async function promptForNewOrg(): Promise<{ id: string; label: string }> {
     return { id: orgRecord.id, label: label.trim() };
 }
 
-/** One-line label for an HCB transaction shown in the search prompt. */
-function describeTransaction(tx: HcbTransaction): string {
-    const dollars = (tx.amount_cents / 100).toFixed(2);
-    const who = tx.user?.full_name ? ` — ${tx.user.full_name}` : "";
-    const pendingTag = tx.pending ? " (pending)" : "";
-    return `${tx.date.slice(0, 10)} · $${dollars} · ${tx.memo}${who}${pendingTag}`;
-}
-
-/**
- * Lets the user search HCB HQ's transactions (v3 API, hcb.hackclub.com/hq) to find
- * and link the transaction that proves this payment, instead of just trusting a
- * yes/no confirmation.
- */
-async function searchHcbTransaction(): Promise<HcbTransaction | undefined> {
-    console.log("Fetching HCB HQ transactions…");
-    const transactions = await getHqTransactions();
-
-    const result = await search<HcbTransaction | undefined>({
-        message: "Search HCB HQ transactions (memo, name, or amount):",
-        source: (term) => {
-            const skipChoice = { name: "— None of these / skip —", value: undefined };
-            if (!term) {
-                return [skipChoice, ...transactions.slice(0, 20).map((tx) => ({ name: describeTransaction(tx), value: tx }))];
-            }
-            const needle = term.toLowerCase();
-            const matches = transactions.filter(
-                (tx) =>
-                    tx.memo.toLowerCase().includes(needle) ||
-                    tx.user?.full_name?.toLowerCase().includes(needle) ||
-                    (tx.amount_cents / 100).toFixed(2).includes(needle)
-            );
-            return [skipChoice, ...matches.slice(0, 20).map((tx) => ({ name: describeTransaction(tx), value: tx }))];
-        },
-    });
-
-    return result;
-}
-
 async function promptForUser() {
     const email = await input({
         message: "Email:",
@@ -122,25 +84,9 @@ async function promptForUser() {
         default: false,
     });
 
-    let paymentDate = todayDateOnly();
-    let txnId: string | undefined;
-    let source: PaymentSource | undefined;
-
-    if (hasPaid) {
-        const wantsToLink = await confirm({
-            message: "Link the matching HCB transaction as proof?",
-            default: true,
-        });
-        if (wantsToLink) {
-            const tx = await searchHcbTransaction();
-            if (tx) {
-                paymentDate = tx.date.slice(0, 10);
-                txnId = tx.id;
-                source = classifyPaymentSource(tx);
-                console.log(`Linked transaction ${tx.id} (${describeTransaction(tx)}).`);
-            }
-        }
-    }
+    const { date: paymentDate, txnId, source } = hasPaid
+        ? await promptForPaymentProof()
+        : { date: todayDateOnly(), txnId: undefined, source: undefined };
 
     return { email: email.trim(), orgId, orgLabel, hasPaid, paymentDate, txnId, source };
 }
@@ -184,34 +130,9 @@ async function addUser(): Promise<void> {
         console.log(`Created ${PAYMENTS_TABLE} record marking ${email} paid for ${currentMonthLabel()}.`);
     }
 
-    await recordPaymentSource(orgId, orgLabel, source);
+    await recordHcbSourceOrg(orgId, orgLabel, source);
 
     console.log("Done.");
-}
-
-/**
- * Every time a linked transaction resolves to a real payment source, record it —
- * a "Transfer from X" names the HCB org that's actually paying and gets written to
- * the org's "HCB Source Org" field (never overwriting an already-curated value); a
- * "Donation from X" is a personal donor, not an HCB org, so there's nothing to set
- * there — just note it for whoever's watching the script run.
- */
-async function recordPaymentSource(orgId: string, orgLabel: string, source: PaymentSource | undefined): Promise<void> {
-    if (!source) return;
-
-    if (source.kind === "donation") {
-        console.log(`Linked transaction is a personal donation from "${source.name}" — not an HCB org, leaving "HCB Source Org" as-is.`);
-        return;
-    }
-
-    const orgRecord = await getRecord(ORGS_TABLE, orgId);
-    if (orgRecord.fields["HCB Source Org"]) {
-        console.log(`"${orgLabel}" already has an "HCB Source Org" on file — leaving it as "${orgRecord.fields["HCB Source Org"]}".`);
-        return;
-    }
-
-    await updateRecords(ORGS_TABLE, [{ id: orgId, fields: { "HCB Source Org": source.name } }]);
-    console.log(`Set "HCB Source Org" for "${orgLabel}" to "${source.name}".`);
 }
 
 await addUser();
