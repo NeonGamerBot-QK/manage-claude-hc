@@ -1,4 +1,5 @@
 import { getRecords, getRecord, createRecords, updateRecords } from "./airtable";
+import { generatePaymentCode, fetchExistingCodes } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
 import { getHqDonationLink, getHqDonations, getHqTransactions, getOrgName } from "./hcb";
@@ -9,6 +10,11 @@ const BILLING_DAY = parseInt(process.env.BILLING_DAY ?? "1", 10);
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
 const PAYMENTS_TABLE = process.env.AIRTABLE_PAYMENTS_TABLE ?? "Payments";
+const RECURRING_PAY_ID_FIELD = "recurring_pay_id";
+const PAYMENT_CODE_FIELD = "payment-id-confirmation";
+// Tags the donor "name" field for human legibility when scanning the HCB ledger — no
+// longer load-bearing for matching (see messageMatchesPayee), which uses the PAY-/REC-
+// codes embedded in the donation "message" field instead.
 const DONATION_TAG = "[hq-claude-donation]";
 
 // "HQ" and "Clubs" are internal Hack Club orgs, not real payees — they never owe a bill,
@@ -29,6 +35,7 @@ interface Payee {
     amountDueMonthly: number;
     paymentIds: string[];
     hcbOrgSource: string | undefined;
+    recurringPayId: string | undefined;
 }
 
 interface PaymentRecord {
@@ -38,6 +45,7 @@ interface PaymentRecord {
     lateOne: boolean;
     lateTwo: boolean;
     demoted: boolean;
+    paymentCode: string | undefined;
 }
 
 interface PayeeOutcome {
@@ -64,6 +72,7 @@ function parsePayee(record: Airtable.Record<Airtable.FieldSet>, emailById: Map<s
         amountDueMonthly: (record.fields["Amount Due Monthly"] as number) ?? 0,
         paymentIds: (record.fields["Payments"] as string[]) ?? [],
         hcbOrgSource: record.fields["HCB Org Source"] as string | undefined,
+        recurringPayId: record.fields[RECURRING_PAY_ID_FIELD] as string | undefined,
     };
 }
 
@@ -79,6 +88,7 @@ function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): Payment
         lateOne: Boolean(record.fields["Late One "]),
         lateTwo: Boolean(record.fields["Late two"]),
         demoted: Boolean(record.fields["Demoted"]),
+        paymentCode: record.fields[PAYMENT_CODE_FIELD] as string | undefined,
     };
 }
 
@@ -107,16 +117,24 @@ async function resolveSlackId(payee: Payee): Promise<string | undefined> {
     return record.fields["Slack ID"] as string | undefined;
 }
 
-async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: string): Promise<string> {
+// Embeds PAY-<code>/REC-<code> markers in the donation message so messageMatchesPayee can
+// find this donation later — PAY identifies this specific month's Payments record,
+// REC identifies the payee itself (recurring_pay_id), stable across months.
+function paymentCodesLabel(payee: Payee, paymentCode: string | undefined): string {
+    const codes = [paymentCode && `PAY-${paymentCode}`, payee.recurringPayId && `REC-${payee.recurringPayId}`].filter(Boolean);
+    return codes.length > 0 ? ` (${codes.join(", ")})` : "";
+}
+
+async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: string, paymentCode: string | undefined): Promise<string> {
     const baseLink = await getHqDonationLink();
     const url = new URL(baseLink);
     const localPart = leadPayeeEmail.split("@")[0];
 
-    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}`);
+    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}${paymentCodesLabel(payee, paymentCode)}`);
     url.searchParams.set("goods", "true");
     url.searchParams.set("amount", String(Math.round(payee.amountDueMonthly * 100)));
     url.searchParams.set("email", leadPayeeEmail);
-    url.searchParams.set("name", `${localPart} [hq-claude-donation]`);
+    url.searchParams.set("name", `${localPart} ${DONATION_TAG}`);
     return url.toString();
 }
 
@@ -132,13 +150,19 @@ function buildDisbursementUrl(payee: Payee, month: string): string | undefined {
     return url.toString();
 }
 
-async function notify(payee: Payee, month: string, headline: string, skipSlack = false): Promise<void> {
+async function notify(
+    payee: Payee,
+    month: string,
+    headline: string,
+    paymentCode: string | undefined,
+    skipSlack = false
+): Promise<void> {
     if (!payee.payingSlackId) {
         console.warn(`[billing] ${payee.label}: no lead payee Slack ID on file, skipping DM`);
         return;
     }
     const leadPayeeEmail = payee.claudeUserEmails[0] ?? "unknown@hackclub.com";
-    const donationLink = await buildDonationUrl(payee, leadPayeeEmail, month);
+    const donationLink = await buildDonationUrl(payee, leadPayeeEmail, month, paymentCode);
     const disbursementLink = buildDisbursementUrl(payee, month);
     const disbursementLine = disbursementLink
         ? `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>`
@@ -163,22 +187,38 @@ function isSameMonth(dateStr: string, month: string): boolean {
     return `${d.toLocaleString("en-US", { month: "long" })} ${d.getFullYear()}` === month;
 }
 
-// HCB's public API exposes only the donor's freeform name, not their email — so we tag the
-// "name" field on our own donation links (DONATION_TAG) for a reliable match on new donations,
-// and fall back to a looser email/label match for legacy or recurring donations we didn't tag.
-function nameMatchesPayee(name: string, payee: Payee): boolean {
-    const normalized = name.toLowerCase();
-    if (normalized.includes(DONATION_TAG.toLowerCase())) return true;
-    if (payee.claudeUserEmails.some((email) => normalized.includes(email.split("@")[0].toLowerCase()))) return true;
-    return normalized.includes(payee.label.toLowerCase());
+// Donors can type anything into HCB's freeform donor "name" field, so matching on it was
+// a fuzzy substring guess. Instead we embed structured PAY-<code>/REC-<code> markers into
+// the donation "message" field ourselves (see buildDonationUrl) and match on those: PAY is
+// this month's specific Payments record code (only exists once that record's been created —
+// see createPaymentRecord), REC is the payee's own stable recurring_pay_id (always available).
+function messageMatchesPayee(message: string, payee: Payee, paymentCode: string | undefined): boolean {
+    if (paymentCode && message.includes(`PAY-${paymentCode}`)) return true;
+    if (payee.recurringPayId && message.includes(`REC-${payee.recurringPayId}`)) return true;
+    return false;
 }
 
-// Matches a donation made via the hq donation page — covers both fresh donations tagged with
-// DONATION_TAG and pre-existing/recurring monthly donations that predate this system.
-function findDonationMatch(payee: Payee, month: string, donations: HcbDonation[]): HcbDonation | undefined {
+// In test mode (index.ts's TEST_MODE, threaded down as `testMode` here), a real $1 donation
+// is accepted as "the" payment regardless of what's actually owed — lets us validate the
+// whole matching pipeline against production HCB data without donating the full monthly
+// amount. Only takes effect when checkMonthlyPayments is scoped to a single test payee.
+const TEST_MODE_DONATION_CENTS = 100;
+
+// Matches a donation made via the hq-claude-clearinghouse donation page by its embedded
+// PAY-/REC- code, with amount + month kept as a sanity check against a stray code collision.
+function findDonationMatch(
+    payee: Payee,
+    month: string,
+    donations: HcbDonation[],
+    paymentCode: string | undefined,
+    testMode: boolean
+): HcbDonation | undefined {
     const expectedCents = Math.round(payee.amountDueMonthly * 100);
     return donations.find(
-        (d) => d.amount_cents === expectedCents && isSameMonth(d.date, month) && nameMatchesPayee(d.donor.name, payee)
+        (d) =>
+            (d.amount_cents === expectedCents || (testMode && d.amount_cents === TEST_MODE_DONATION_CENTS)) &&
+            isSameMonth(d.date, month) &&
+            messageMatchesPayee(d.message, payee, paymentCode)
     );
 }
 
@@ -210,36 +250,105 @@ function toDateOnly(isoDate: string): string {
     return isoDate.slice(0, 10);
 }
 
+interface DetectedPayment {
+    id: string;
+    date: string;
+    // Only set when matched via a donation (not a transfer) — lets the caller check
+    // whether the donation's PAY-code names an existing (but not-yet-assigned) Payments
+    // row it should adopt, instead of creating a duplicate. See findAdoptablePaymentRecord.
+    donationMessage?: string;
+}
+
 async function detectPayment(
     payee: Payee,
     month: string,
     donations: HcbDonation[],
-    transactions: HcbTransaction[]
-): Promise<{ id: string; date: string } | undefined> {
+    transactions: HcbTransaction[],
+    paymentCode: string | undefined,
+    testMode: boolean
+): Promise<DetectedPayment | undefined> {
     const transfer = await findTransferMatch(payee, month, transactions);
     if (transfer) return { id: transfer.id, date: toDateOnly(transfer.date) };
 
-    const donation = findDonationMatch(payee, month, donations);
-    if (donation) return { id: donation.id, date: toDateOnly(donation.date) };
+    const donation = findDonationMatch(payee, month, donations, paymentCode, testMode);
+    if (donation) return { id: donation.id, date: toDateOnly(donation.date), donationMessage: donation.message };
 
     return undefined;
+}
+
+/** Pulls the digits out of a "PAY-1234" / "REC-1234" style marker in a donation message. */
+function extractCode(prefix: "PAY" | "REC", message: string): string | undefined {
+    return message.match(new RegExp(`${prefix}-(\\w+)`))?.[1];
+}
+
+// A donation's PAY-code might name a Payments row that already exists in Airtable but was
+// never linked to this payee/month — e.g. a placeholder row someone pre-created with just
+// a code. We adopt that row (link payee + set month) instead of creating a duplicate, but
+// only if it's still unassigned (no Month set) — a row that's already tied to a month is
+// someone else's completed record, and a stray code match there should never overwrite it.
+async function findAdoptablePaymentRecord(donationMessage: string): Promise<Airtable.Record<Airtable.FieldSet> | undefined> {
+    const code = extractCode("PAY", donationMessage);
+    if (!code) return undefined;
+
+    const matches = await getRecords(PAYMENTS_TABLE, {
+        filterByFormula: `{${PAYMENT_CODE_FIELD}} = "${code}"`,
+    });
+    return matches.find((r) => !r.fields["Month"]);
+}
+
+async function adoptExistingPaymentRecord(
+    record: Airtable.Record<Airtable.FieldSet>,
+    payee: Payee,
+    month: string,
+    detected: DetectedPayment,
+    dryRun: boolean,
+    skipSlack: boolean
+): Promise<void> {
+    const paymentCode = record.fields[PAYMENT_CODE_FIELD] as string;
+    const existingPayeeIds = (record.fields["payee"] as string[]) ?? [];
+    const existingPersonIds = (record.fields["person"] as string[]) ?? [];
+    const fields: Airtable.FieldSet = {
+        Month: month,
+        payee: [...new Set([...existingPayeeIds, payee.id])],
+        person: [...new Set([...existingPersonIds, ...payee.claudeUserIds])],
+        "date of payment": detected.date,
+        txn: detected.id,
+    };
+
+    if (dryRun) {
+        console.log(
+            `[billing] DRY RUN — would attach existing payment record ${record.id} (${paymentCode}) to ${payee.label} for ${month}`
+        );
+    } else {
+        await updateRecords(PAYMENTS_TABLE, [{ id: record.id, fields }]);
+        console.log(`[billing] ${payee.label}: attached existing payment record ${record.id} (${paymentCode}) for ${month}`);
+    }
+
+    await notify(payee, month, `Thanks! We found your Claude payment for *${month}* and marked it paid.`, paymentCode, skipSlack);
 }
 
 async function createPaymentRecord(
     payee: Payee,
     month: string,
     detected: { id: string; date: string } | undefined,
+    existingPaymentCodes: Set<string>,
     dryRun = false,
     skipSlack = dryRun
 ): Promise<void> {
-    const fields: Airtable.FieldSet = { Month: month, payee: [payee.id], person: payee.claudeUserIds };
+    const paymentCode = generatePaymentCode(existingPaymentCodes);
+    const fields: Airtable.FieldSet = {
+        Month: month,
+        payee: [payee.id],
+        person: payee.claudeUserIds,
+        [PAYMENT_CODE_FIELD]: paymentCode,
+    };
     if (detected) {
         fields["date of payment"] = detected.date;
         fields["txn"] = detected.id;
     }
 
     if (dryRun) {
-        console.log(`[billing] DRY RUN — would create ${month} payment record for ${payee.label}`);
+        console.log(`[billing] DRY RUN — would create ${month} payment record for ${payee.label} (${paymentCode})`);
     } else {
         await createRecords(PAYMENTS_TABLE, [fields]);
     }
@@ -248,7 +357,7 @@ async function createPaymentRecord(
         console.log(
             `[billing] ${payee.label}: ${dryRun ? "would create" : "created"} ${month} payment record, already paid via ${detected.id}`
         );
-        await notify(payee, month, `Thanks! We found your Claude payment for *${month}* and marked it paid.`, skipSlack);
+        await notify(payee, month, `Thanks! We found your Claude payment for *${month}* and marked it paid.`, paymentCode, skipSlack);
         return;
     }
 
@@ -257,6 +366,7 @@ async function createPaymentRecord(
         payee,
         month,
         `Hey! We just started tracking your Claude payment for *${month}* — no payment is on file yet, so make sure you're paid up to keep Claude access for your group.`,
+        paymentCode,
         skipSlack
     );
 }
@@ -280,6 +390,7 @@ async function escalateLate(
             payee,
             month,
             `First late notice: we still don't have a payment on file for Claude for *${month}*. Please pay soon to avoid losing access.`,
+            payment.paymentCode,
             skipSlack
         );
         return { ...payment, lateOne: true };
@@ -296,6 +407,7 @@ async function escalateLate(
             payee,
             month,
             `Second late notice: your Claude payment for *${month}* is still missing. One more missed check-in and Claude access for your group will be deactivated.`,
+            payment.paymentCode,
             skipSlack
         );
         return { ...payment, lateTwo: true };
@@ -326,6 +438,7 @@ async function deactivate(
         payee,
         month,
         `Claude access for your group has been deactivated due to a missing payment for *${month}*. Contact neon to restore access once you're paid up.`,
+        payment.paymentCode,
         skipSlack
     );
 }
@@ -335,6 +448,8 @@ async function processPayee(
     month: string,
     donations: HcbDonation[],
     transactions: HcbTransaction[],
+    existingPaymentCodes: Set<string>,
+    testMode: boolean,
     dryRun = false,
     skipSlack = dryRun
 ): Promise<PayeeOutcome | undefined> {
@@ -345,15 +460,24 @@ async function processPayee(
     let payment = await findPaymentForMonth(payee, month);
 
     if (!payment) {
-        const detected = await detectPayment(payee, month, donations, transactions);
-        await createPaymentRecord(payee, month, detected, dryRun, skipSlack);
+        // No Payments record linked to this payee for this month yet, so there's no
+        // PAY-code to match against — only the payee's own stable REC-code can identify a
+        // donation made ahead of time.
+        const detected = await detectPayment(payee, month, donations, transactions, undefined, testMode);
+
+        const adoptable = detected?.donationMessage ? await findAdoptablePaymentRecord(detected.donationMessage) : undefined;
+        if (adoptable) {
+            await adoptExistingPaymentRecord(adoptable, payee, month, detected!, dryRun, skipSlack);
+        } else {
+            await createPaymentRecord(payee, month, detected, existingPaymentCodes, dryRun, skipSlack);
+        }
         return { payee, updated: true, paid: Boolean(detected) };
     }
 
     let recordUpdated = false;
 
     if (!payment.paid) {
-        const detected = await detectPayment(payee, month, donations, transactions);
+        const detected = await detectPayment(payee, month, donations, transactions, payment.paymentCode, testMode);
         if (detected) {
             if (dryRun) {
                 console.log(`[billing] DRY RUN — would mark payment ${detected.id} detected for ${payee.label} (${month})`);
@@ -421,7 +545,15 @@ export async function checkMonthlyPayments(
     dryRun = false,
     skipSlack = dryRun
 ): Promise<MonthlyPaymentsSummary | undefined> {
-    if (!isBillingDay()) return undefined;
+    // Being scoped to a single payee (via onlyEmail) *is* test mode — this is index.ts's
+    // TEST_MODE plumbed through as TEST_EMAIL. Test mode also skips the isBillingDay()
+    // gate (so it can be run and re-run any day of the month) and accepts a real $1
+    // donation as a stand-in for whatever the payee actually owes, so the whole matching
+    // pipeline can be validated against production HCB data on demand — see
+    // TEST_MODE_DONATION_CENTS.
+    const testMode = Boolean(onlyEmail);
+
+    if (!testMode && !isBillingDay()) return undefined;
 
     const modeLabel = dryRun ? " (DRY RUN)" : skipSlack ? " (Slack DMs suppressed)" : "";
     console.log(`[billing] Running monthly payment check${modeLabel}`);
@@ -442,9 +574,17 @@ export async function checkMonthlyPayments(
 
     const month = currentMonthLabel();
     const since = paymentLookbackStart();
-    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+    const [donations, transactions, existingPaymentCodes] = await Promise.all([
+        getHqDonations(since),
+        getHqTransactions(since),
+        fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
+    ]);
     const outcomes = (
-        await Promise.all(payees.map((p) => processPayee(p, month, donations, transactions, dryRun, skipSlack)))
+        await Promise.all(
+            payees.map((p) =>
+                processPayee(p, month, donations, transactions, existingPaymentCodes, testMode, dryRun, skipSlack)
+            )
+        )
     ).filter((o): o is PayeeOutcome => o !== undefined);
     console.log(`[billing] Done — processed ${payees.length} payees for ${month}`);
 

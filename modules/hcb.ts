@@ -117,6 +117,7 @@ export interface HcbDonation {
     id: string;
     amount_cents: number;
     donor: { name: string };
+    message: string;
     date: string;
     recurring: boolean;
     refunded: boolean;
@@ -136,6 +137,7 @@ interface RawHcbDonation {
     id: string;
     amount_cents: number;
     donor: { name: string };
+    message: string | null;
     donated_at: string;
     recurring: boolean;
     refunded: boolean;
@@ -161,6 +163,7 @@ function normalizeDonation(raw: RawHcbDonation): HcbDonation {
         id: raw.id,
         amount_cents: raw.amount_cents,
         donor: { name: raw.donor.name },
+        message: raw.message ?? "",
         date: raw.donated_at,
         recurring: raw.recurring,
         refunded: raw.refunded,

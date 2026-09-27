@@ -5,7 +5,7 @@ console.log("I AM ON, I AM CLAUDEEE");
 
 // Test mode restricts all real side effects (billing reminders/demotions, HCB charge
 // handling) to a single email, so we can safely dry-run against production data.
-const TEST_MODE = false;
+const TEST_MODE = true;
 const TEST_EMAIL = "neon@hackclub.com";
 
 // Dry run mode runs against full production data (unlike TEST_MODE) but suppresses real
@@ -18,7 +18,7 @@ if (DRY_RUN) console.log("[startup] DRY RUN MODE — no real side effects will b
 else if (SKIP_SLACK) console.log("[startup] DRY RUN MODE (2) — real Airtable/demotion actions, Slack DMs suppressed");
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;   // poll HCB every 5 min
-const DAILY_INTERVAL_MS = 60 * 60 * 1000; // billing check every hour (isBillingDay gates it)
+const DAILY_INTERVAL_MS = 60 * 60 * 1000; // billing check every hour (isBillingDay gates it, except in TEST_MODE)
 
 // Track processed transaction IDs to avoid double-handling
 const seenTxIds = new Set<string>();

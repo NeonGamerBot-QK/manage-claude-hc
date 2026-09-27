@@ -4,6 +4,7 @@
  */
 import { input, select, confirm, checkbox } from "@inquirer/prompts";
 import { getRecords, createRecords } from "../modules/airtable";
+import { generatePaymentCode, fetchExistingCodes } from "../modules/paymentCodes";
 import { promptForPaymentProof } from "../modules/hcb";
 import { recordHcbSourceOrg } from "../modules/billing";
 
@@ -95,11 +96,13 @@ async function addPayment(): Promise<void> {
     const personIds = await promptForPersons(org);
     const { date, txnId, source } = await promptForPaymentProof();
 
+    const existingCodes = await fetchExistingCodes(PAYMENTS_TABLE, "payment-id-confirmation");
     const fields: Record<string, string | string[]> = {
         Month: month,
         payee: [org.id],
         person: personIds,
         "date of payment": date,
+        "payment-id-confirmation": generatePaymentCode(existingCodes),
     };
     if (txnId) fields["txn"] = txnId;
 

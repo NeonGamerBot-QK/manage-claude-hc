@@ -1,5 +1,6 @@
 import { input, select, confirm } from "@inquirer/prompts";
 import { getRecords, createRecords } from "../modules/airtable";
+import { generatePaymentCode, fetchExistingCodes } from "../modules/paymentCodes";
 import { promptForPaymentProof } from "../modules/hcb";
 import { recordHcbSourceOrg } from "../modules/billing";
 
@@ -45,7 +46,11 @@ async function promptForNewOrg(): Promise<{ id: string; label: string }> {
         message: "HCB org slug for disbursement matching (optional):",
     });
 
-    const fields: Record<string, string> = { "Paid From": label.trim() };
+    const existingCodes = await fetchExistingCodes(ORGS_TABLE, "recurring_pay_id");
+    const fields: Record<string, string> = {
+        "Paid From": label.trim(),
+        recurring_pay_id: generatePaymentCode(existingCodes),
+    };
     if (payingSlackId.trim()) fields["paying slack ID"] = payingSlackId.trim();
     if (hcbOrgSource.trim()) fields["HCB Org Source"] = hcbOrgSource.trim();
 
@@ -118,11 +123,13 @@ async function addUser(): Promise<void> {
     console.log(`Created ${CLAUDE_USERS_TABLE} record for ${email} in group "${orgLabel}".`);
 
     if (hasPaid) {
+        const existingCodes = await fetchExistingCodes(PAYMENTS_TABLE, "payment-id-confirmation");
         const fields: Record<string, string | string[]> = {
             Month: currentMonthLabel(),
             payee: [orgId],
             person: [userRecord.id],
             "date of payment": paymentDate,
+            "payment-id-confirmation": generatePaymentCode(existingCodes),
         };
         if (txnId) fields["txn"] = txnId;
 
