@@ -126,7 +126,7 @@ function buildDisbursementUrl(payee: Payee, month: string): string | undefined {
     const amountCents = Math.round(payee.amountDueMonthly * 100);
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
     url.searchParams.set("source_event_id", payee.hcbOrgSource);
-    url.searchParams.set("event_id", "hq");
+    url.searchParams.set("event_id", "hq-claude-clearinghouse");
     url.searchParams.set("amount", String(amountCents));
     url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}`);
     return url.toString();

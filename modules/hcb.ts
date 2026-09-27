@@ -1,79 +1,245 @@
 import { search, select, input } from "@inquirer/prompts";
 import { rateLimit } from "./ratelimit";
 
-const HCB_BASE = "https://hcb.hackclub.com/api/v3";
+// HCB's v4 API (https://github.com/hackclub/hcb, dev-docs/v4-api/) replaces v3's
+// unauthenticated public reads with OAuth2 Bearer tokens, and its `show_in_v4?` policy
+// requires the token's user to actually be a reader/auditor/member of an org — being
+// "transparent" (publicly visible on hcb.hackclub.com) is NOT enough on its own. So
+// HCB_API_TOKEN must belong to a Hack Club account that's a member of the HQ_ORG_SLUG org.
+//
+// There's no personal-access-token shortcut (see dev-docs/v4-api/standards.md#authentication)
+// — HCB_API_TOKEN/HCB_REFRESH_TOKEN have to come from a one-time OAuth authorization (auth
+// code or device flow) against an app registered with HCB_CLIENT_ID. HCB_CLIENT_SECRET is
+// optional: a non-confidential ("public") Doorkeeper app doesn't have one, and the token
+// endpoint doesn't require it for those. Access tokens expire after 2 hours, and this
+// module runs as a long-lived poller
+// (index.ts's setInterval), so hcbFetch transparently refreshes on a 401 instead of just
+// failing every 2 hours — but the refreshed pair only lives in memory, so a process
+// restart still needs .env caught up (logged below when a refresh happens).
+const HCB_BASE = "https://hcb.hackclub.com/api/v4";
+const PAGE_LIMIT = 100; // v4's cursor pagination caps `limit` at 100 per page
+const HQ_ORG_SLUG = "hq-claude-clearinghouse"; // the HCB org this bot polls for Claude charges/payments
+
+let accessToken = process.env.HCB_API_TOKEN;
+let refreshToken = process.env.HCB_REFRESH_TOKEN;
+
+function authHeaders(): Record<string, string> {
+    return { Authorization: `Bearer ${accessToken}` };
+}
+
+async function refreshAccessToken(): Promise<boolean> {
+    const clientId = process.env.HCB_CLIENT_ID;
+    const clientSecret = process.env.HCB_CLIENT_SECRET;
+    if (!refreshToken || !clientId) return false;
+
+    const res = await fetch(`${HCB_BASE}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+            client_id: clientId,
+            ...(clientSecret ? { client_secret: clientSecret } : {}),
+        }),
+    });
+    if (!res.ok) return false;
+
+    const tokens = (await res.json()) as { access_token: string; refresh_token: string };
+    accessToken = tokens.access_token;
+    refreshToken = tokens.refresh_token;
+    console.log("[hcb] refreshed OAuth access token — update HCB_API_TOKEN/HCB_REFRESH_TOKEN in .env to persist across restarts");
+    return true;
+}
+
+async function hcbFetch(path: string, params: Record<string, string> = {}): Promise<any> {
+    const query = new URLSearchParams(params);
+    const url = `${HCB_BASE}${path}${query.size ? `?${query}` : ""}`;
+
+    let res = await fetch(url, { headers: authHeaders() });
+    if (res.status === 401 && (await refreshAccessToken())) {
+        res = await fetch(url, { headers: authHeaders() });
+    }
+
+    if (!res.ok) {
+        const body = await res.json().catch(() => undefined) as { error?: string; messages?: string[] } | undefined;
+        const detail = body?.messages?.join("; ") ?? body?.error ?? res.statusText;
+        throw new Error(`HCB API error (${res.status} on ${path}): ${detail}`);
+    }
+    return res.json();
+}
 
 export interface HcbUser {
     id: string;
     full_name: string;
 }
 
+// v4 no longer returns a flat `type` string — a transaction's kind is instead the
+// presence of one nested key (card_charge, donation, transfer, ...). We derive `type`
+// from whichever of those keys is present so the rest of this module (and billing.ts)
+// can keep matching against it the same way it did against v3's `type` field.
+export type HcbTransactionType =
+    | "card_charge"
+    | "donation"
+    | "transfer"
+    | "ach_transfer"
+    | "wire_transfer"
+    | "wise_transfer"
+    | "check"
+    | "check_deposit"
+    | "invoice"
+    | "expense_payout"
+    | "unknown";
+
+const TX_KIND_FIELDS: HcbTransactionType[] = [
+    "card_charge",
+    "donation",
+    "transfer",
+    "ach_transfer",
+    "wire_transfer",
+    "wise_transfer",
+    "check",
+    "check_deposit",
+    "invoice",
+    "expense_payout",
+];
+
 export interface HcbTransaction {
     id: string;
     memo: string;
     amount_cents: number;
     date: string;
-    type: string;
+    type: HcbTransactionType;
     pending: boolean;
     user?: HcbUser;
-    card_charge?: { id: string; href: string };
 }
 
 export interface HcbDonation {
     id: string;
     amount_cents: number;
-    donor: { name: string; anonymous: boolean };
+    donor: { name: string };
     date: string;
-    status: string;
     recurring: boolean;
+    refunded: boolean;
 }
 
-// The "hq" org's transactions/donations feeds are ordered most-recent-first and only expose
-// one page (50 items) per request. "hq" is Hack Club's whole general ledger — tens of
-// thousands of transactions — so without pagination, a single page can cover as little as a
-// few days. We page backward until a full page's oldest item predates `since`, then trim the
-// overshoot, so callers reliably see everything back to the date they actually care about.
+interface RawHcbTransaction {
+    id: string;
+    date: string;
+    amount_cents: number;
+    memo: string;
+    pending: boolean;
+    card_charge?: { card?: { user?: { id: string; name: string } } };
+    [kind: string]: unknown;
+}
+
+interface RawHcbDonation {
+    id: string;
+    amount_cents: number;
+    donor: { name: string };
+    donated_at: string;
+    recurring: boolean;
+    refunded: boolean;
+}
+
+function normalizeTransaction(raw: RawHcbTransaction): HcbTransaction {
+    const type = TX_KIND_FIELDS.find((kind) => raw[kind] != null) ?? "unknown";
+    const cardUser = raw.card_charge?.card?.user;
+
+    return {
+        id: raw.id,
+        memo: raw.memo,
+        amount_cents: raw.amount_cents,
+        date: raw.date,
+        type,
+        pending: raw.pending,
+        user: cardUser ? { id: cardUser.id, full_name: cardUser.name } : undefined,
+    };
+}
+
+function normalizeDonation(raw: RawHcbDonation): HcbDonation {
+    return {
+        id: raw.id,
+        amount_cents: raw.amount_cents,
+        donor: { name: raw.donor.name },
+        date: raw.donated_at,
+        recurring: raw.recurring,
+        refunded: raw.refunded,
+    };
+}
+
+// HQ_ORG_SLUG can have a lot of transactions, and v4's cursor pagination only returns
+// one page (up to PAGE_LIMIT items) per request. We page backward (newest-first) until a
+// full page's oldest item predates `since`, then trim the overshoot, so callers reliably
+// see everything back to the date they actually care about.
 const DEFAULT_LOOKBACK_MS = 3 * 24 * 60 * 60 * 1000; // 3 days — plenty for the Anthropic-charge poll
 const MAX_PAGES = 100; // safety cap so a bad `since` can't page through the entire ledger
 
-async function fetchPaginatedSince<T extends { date: string }>(path: string, since: Date): Promise<T[]> {
+async function fetchPaginatedSince<TRaw extends { id: string }, T extends { date: string }>(
+    path: string,
+    baseParams: Record<string, string>,
+    since: Date,
+    rawDate: (raw: TRaw) => string,
+    normalize: (raw: TRaw) => T
+): Promise<T[]> {
     const all: T[] = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
-        const res = await fetch(`${HCB_BASE}${path}?page=${page}`);
-        const data = (await res.json()) as T[];
-        if (data.length === 0) break;
-        all.push(...data);
+    let after: string | undefined;
 
-        const oldestOnPage = Math.min(...data.map((item) => new Date(item.date).getTime()));
-        if (oldestOnPage < since.getTime()) break;
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const params = { ...baseParams, limit: String(PAGE_LIMIT), ...(after ? { after } : {}) };
+        const body = (await hcbFetch(path, params)) as { data: TRaw[]; has_more: boolean };
+        if (body.data.length === 0) break;
+
+        all.push(...body.data.map(normalize));
+
+        const oldestOnPage = Math.min(...body.data.map((item) => new Date(rawDate(item)).getTime()));
+        after = body.data[body.data.length - 1]!.id;
+        if (oldestOnPage < since.getTime() || !body.has_more) break;
     }
+
     return all.filter((item) => new Date(item.date) >= since);
 }
 
 async function fetchHqTransactions(since: Date = new Date(Date.now() - DEFAULT_LOOKBACK_MS)): Promise<HcbTransaction[]> {
-    return fetchPaginatedSince<HcbTransaction>("/organizations/hq/transactions", since);
+    // Transactions have no shallow top-level list route in v4 yet — only this org-nested one.
+    return fetchPaginatedSince<RawHcbTransaction, HcbTransaction>(
+        `/organizations/${HQ_ORG_SLUG}/transactions`,
+        {},
+        since,
+        (raw) => raw.date,
+        normalizeTransaction
+    );
 }
 
 async function fetchHqDonations(since: Date = new Date(Date.now() - DEFAULT_LOOKBACK_MS)): Promise<HcbDonation[]> {
-    return fetchPaginatedSince<HcbDonation>("/organizations/hq/donations", since);
+    // Donations only have a shallow top-level list route; org scoping is a query param.
+    return fetchPaginatedSince<RawHcbDonation, HcbDonation>(
+        "/donations",
+        { organization_id: HQ_ORG_SLUG },
+        since,
+        (raw) => raw.donated_at,
+        normalizeDonation
+    );
 }
 
+// v4's organization object dropped v3's `donation_link` field entirely, but the public
+// donation page route itself (unrelated to the API version) is still stable, so we build
+// it directly instead of round-tripping through the API.
 async function fetchHqDonationLink(): Promise<string> {
-    const res = await fetch(`${HCB_BASE}/organizations/hq`);
-    const org = (await res.json()) as { donation_link?: string };
-    return org.donation_link ?? "https://hcb.hackclub.com/donations/start/hq";
+    return `https://hcb.hackclub.com/donations/start/${HQ_ORG_SLUG}`;
 }
 
 async function fetchOrgName(slug: string): Promise<string | undefined> {
-    const res = await fetch(`${HCB_BASE}/organizations/${slug}`);
-    if (!res.ok) return undefined;
-    const org = (await res.json()) as { name?: string };
-    return org.name;
+    try {
+        const org = (await hcbFetch(`/organizations/${encodeURIComponent(slug)}`)) as { name?: string };
+        return org.name;
+    } catch {
+        return undefined;
+    }
 }
 
 export const getHqTransactions = rateLimit(fetchHqTransactions, 100);
 export const getHqDonations = rateLimit(fetchHqDonations, 100);
-export const getHqDonationLink = rateLimit(fetchHqDonationLink, 100);
+export const getHqDonationLink = fetchHqDonationLink;
 export const getOrgName = rateLimit(fetchOrgName, 100);
 
 export function isAnthropicCharge(tx: HcbTransaction): boolean {
@@ -91,7 +257,7 @@ export interface PaymentSource {
 
 const DONATION_MEMO_PREFIX = "Donation from ";
 const TRANSFER_MEMO_PREFIX = "Transfer from ";
-const TRANSFER_TX_TYPES = new Set(["transfer", "ach_transfer", "wire_transfer"]);
+const TRANSFER_TX_TYPES = new Set<HcbTransactionType>(["transfer", "ach_transfer", "wire_transfer"]);
 
 /**
  * Classifies an HCB transaction as a personal donation or an incoming transfer from
@@ -136,16 +302,16 @@ export function describeTransaction(tx: HcbTransaction): string {
 }
 
 /**
- * Lets the user search HCB HQ's transactions (v3 API, hcb.hackclub.com/hq) to find
- * and link the transaction that proves a payment, instead of just trusting a
- * yes/no confirmation.
+ * Lets the user search the HCB Claude Clearinghouse org's transactions (v4 API,
+ * hcb.hackclub.com/hq-claude-clearinghouse) to find and link the transaction that
+ * proves a payment, instead of just trusting a yes/no confirmation.
  */
 export async function searchHcbTransaction(): Promise<HcbTransaction | undefined> {
-    console.log("Fetching HCB HQ transactions…");
+    console.log("Fetching HCB Claude Clearinghouse transactions…");
     const transactions = await getHqTransactions();
 
     return search<HcbTransaction | undefined>({
-        message: "Search HCB HQ transactions (memo, name, or amount):",
+        message: "Search HCB Claude Clearinghouse transactions (memo, name, or amount):",
         source: (term) => {
             const skipChoice = { name: "— None of these / skip —", value: undefined };
             if (!term) {
@@ -189,14 +355,14 @@ async function promptForManualProof(): Promise<PaymentProof> {
 
 /**
  * Prompts for proof of a payment — either by looking up the matching transaction on
- * HCB HQ (auto-fills date/txn/source), typing the date and txn ID in by hand, or
- * skipping proof entirely (just today's date, no txn).
+ * HCB Claude Clearinghouse (auto-fills date/txn/source), typing the date and txn ID in
+ * by hand, or skipping proof entirely (just today's date, no txn).
  */
 export async function promptForPaymentProof(): Promise<PaymentProof> {
     const mode = await select({
         message: "How do you want to record proof of payment?",
         choices: [
-            { name: "Look up the transaction on HCB HQ", value: "hcb" as const },
+            { name: "Look up the transaction on HCB Claude Clearinghouse", value: "hcb" as const },
             { name: "Enter details manually", value: "manual" as const },
             { name: "Skip — no proof yet, just create the record", value: "skip" as const },
         ],

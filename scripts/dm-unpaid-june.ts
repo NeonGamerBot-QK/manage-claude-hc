@@ -30,7 +30,7 @@ function buildBlocks(amountDue: number) {
             type: "section",
             text: {
                 type: "mrkdwn",
-                text: "*Please DM <@U07L45W79E1> your payment proof link (or pay if you havent alr,,) within 7 days* — otherwise your Claude access will be turned off until you dm neon.\n\nTo get your link:\n1. Go to <https://hcbscan.3kh0.net/app/org/org_a29uVj|HCB Scan> and find your transaction or donation for Claude this month\n2. Copy the direct link to that transaction (e.g. hcbscan.3kh0.net/txn/...)\n3. DM that link to <@U07L45W79E1>",
+                text: "*Please DM <@U07L45W79E1> your payment proof link (or pay if you havent alr,,) within 7 days* — otherwise your Claude access will be turned off until you dm neon.\n\nTo get your link:\n1. Go to <https://hcbscan.3kh0.net/app/org/org_vgu5XP|HCB Scan> and find your transaction or donation for Claude this month\n2. Copy the direct link to that transaction (e.g. hcbscan.3kh0.net/txn/...)\n3. DM that link to <@U07L45W79E1>",
             },
         },
         {

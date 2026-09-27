@@ -22,7 +22,7 @@ const BLOCKS = [
         type: "section",
         text: {
             type: "mrkdwn",
-            text: "*Here's what to do:*\n1. Donate $8/month to HQ or transfer it from an HCB org (like your ysws/ysws fund) monthly\n2. Open <https://hcbscan.3kh0.net/app/org/org_a29uVj|HQ on HCB Scan>, find your transfer or donation, and copy the link\n3. Send that link to <@U07L45W79E1> or drop it in <#C0AQ6K3SA6S> And tell us whos paying for your claude (is it you or someone else!)",
+            text: "*Here's what to do:*\n1. Donate $8/month to HQ Claude Clearinghouse or transfer it from an HCB org (like your ysws/ysws fund) monthly\n2. Open <https://hcbscan.3kh0.net/app/org/org_vgu5XP|HQ Claude Clearinghouse on HCB Scan>, find your transfer or donation, and copy the link\n3. Send that link to <@U07L45W79E1> or drop it in <#C0AQ6K3SA6S> And tell us whos paying for your claude (is it you or someone else!)",
         },
     },
 ];
