@@ -2,57 +2,65 @@
 // I PROMISE IM TOUCHING YOU APPROPERLTY
 
 import { sendSlackDm } from "./slack";
+import { getRecord } from "./airtable";
 
-// Real demotion API call is on hold (cuid was never wired up to the actual member id) —
-// DM neon instead so a human demotes manually until this is fixed for real.
+// DM neon as a fallback whenever real demotion can't proceed (no Claude UUID on file,
+// or the API call itself fails) — a human still needs to know to handle it manually.
 const DEMOTION_REVIEW_SLACK_ID = "U07L45W79E1";
 
-/**
- * Demotes a user to no-claude access.
- * Requires manual override by neon or sofia to restore.
- * noop — wire up real access control here when ready.
- */
-export async function demoteToNoClaude(userId: string): Promise<void> {
-    await sendSlackDm(
-        DEMOTION_REVIEW_SLACK_ID,
-        `[claude] ${userId} needs to be demoted to no-claude access — handle manually, real demotion is disabled.`
-    );
+const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
+const CLAUDE_ORG_ID = "ece0612f-fd50-4a39-a514-eb62dce7d217";
 
-    // const cuid = ""
-    // fetch('https://claude.ai/api/organizations/ece0612f-fd50-4a39-a514-eb62dce7d217/members/' + cuid, {
-    //     method: 'PUT',
-    //     headers: {
-    //         'accept': '*/*',
-    //         'accept-language': 'en-US,en;q=0.9',
-    //         'anthropic-client-build': '1784840981',
-    //         'anthropic-client-platform': 'web_claude_ai',
-    //         'anthropic-client-sha': '226ec16da71f1734c34cb7772c1844054191b24a',
-    //         'anthropic-client-version': '1.0.0',
-    //         'anthropic-device-id': '413fe27a-8e89-4683-be37-0c76b0f18647',
-    //         'content-type': 'application/json',
-    //         'origin': 'https://claude.ai',
-    //         'priority': 'u=1, i',
-    //         'referer': 'https://claude.ai/admin-settings/members',
-    //         'sec-ch-ua': '"Not-A.Brand";v="24", "Chromium";v="146"',
-    //         'sec-ch-ua-arch': '"x86"',
-    //         'sec-ch-ua-bitness': '"64"',
-    //         'sec-ch-ua-full-version': '"146.0.7680.80"',
-    //         'sec-ch-ua-full-version-list': '"Not-A.Brand";v="24.0.0.0", "Chromium";v="146.0.7680.80"',
-    //         'sec-ch-ua-mobile': '?0',
-    //         'sec-ch-ua-model': '""',
-    //         'sec-ch-ua-platform': '"Linux"',
-    //         'sec-ch-ua-platform-version': '""',
-    //         'sec-fetch-dest': 'empty',
-    //         'sec-fetch-mode': 'cors',
-    //         'sec-fetch-site': 'same-origin',
-    //         'tracestate': 'dd=s:1;o:rum',
-    //         'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
-    //         'cookie': process.env.CLAUDE_COOKIE!
-    //     },
-    //     body: JSON.stringify({
-    //         'seat_tier': 'unassigned'
-    //     })
-    // });
+/**
+ * Demotes a user to no-claude access by pulling their Claude seat via claude.ai's
+ * (undocumented, HAR-reverse-engineered) admin members API — an unofficial endpoint that
+ * could change or break without notice. Requires CLAUDE_COOKIE to be a live admin session
+ * cookie, and the user's Claude Users record to have a "Claude UUID" (populated by
+ * scripts/upsert-claude-uuids.ts). Falls back to DMing neon for manual handling if
+ * either of those isn't available, rather than silently doing nothing.
+ * Requires manual override by neon or sofia to restore.
+ *
+ * @returns true if the seat was actually pulled, false if it needs manual handling
+ *          (in which case neon has already been DMed why).
+ */
+export async function demoteToNoClaude(userId: string): Promise<boolean> {
+    const record = await getRecord(CLAUDE_USERS_TABLE, userId);
+    const cuid = record.fields["Claude UUID"] as string | undefined;
+    const email = (record.fields["Email"] as string | undefined) ?? userId;
+
+    if (!cuid) {
+        await sendSlackDm(
+            DEMOTION_REVIEW_SLACK_ID,
+            `[claude] ${email} needs to be demoted to no-claude access, but has no "Claude UUID" on file — handle manually (run scripts/upsert-claude-uuids.ts with a fresh HAR to backfill it).`
+        );
+        return false;
+    }
+
+    try {
+        const res = await fetch(`https://claude.ai/api/organizations/${CLAUDE_ORG_ID}/members/${cuid}`, {
+            method: "PUT",
+            headers: {
+                accept: "application/json",
+                "content-type": "application/json",
+                cookie: process.env.CLAUDE_COOKIE!,
+            },
+            body: JSON.stringify({ seat_tier: "unassigned" }),
+        });
+
+        if (!res.ok) {
+            throw new Error(`${res.status} ${res.statusText}: ${await res.text().catch(() => "")}`);
+        }
+
+        console.log(`[claude] demoted ${email} to no-claude access`);
+        return true;
+    } catch (err) {
+        console.error(`[claude] failed to demote ${email}:`, err);
+        await sendSlackDm(
+            DEMOTION_REVIEW_SLACK_ID,
+            `[claude] Failed to auto-demote ${email} (Claude UUID ${cuid}) — handle manually. Error: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return false;
+    }
 }
 
 /**

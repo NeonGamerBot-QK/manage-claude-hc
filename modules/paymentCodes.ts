@@ -2,6 +2,15 @@ import { getRecords } from "./airtable";
 
 const CODE_LENGTH = 4;
 
+// Pending-invite payments (see invites.ts) carry this prefix on their code. They sit in the
+// Payments table with a Month set, so billing.ts uses the prefix to tell them apart from a
+// group's real monthly bill and ignore them.
+export const INVITE_CODE_PREFIX = "INV";
+
+export function isInviteCode(code: unknown): boolean {
+    return typeof code === "string" && code.startsWith(INVITE_CODE_PREFIX);
+}
+
 /**
  * Generates a random 4-digit code not already in `existing`, and reserves it by adding
  * it to the set — so repeated calls against the same set (e.g. looping over every payee

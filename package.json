@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@inquirer/prompts": "^8.5.2",
+    "@slack/bolt": "^5.1.0",
     "airtable": "^0.12.2"
   }
 }

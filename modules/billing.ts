@@ -1,8 +1,9 @@
 import { getRecords, getRecord, createRecords, updateRecords } from "./airtable";
-import { generatePaymentCode, fetchExistingCodes } from "./paymentCodes";
+import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
-import { getHqDonationLink, getHqDonations, getHqTransactions, getOrgName } from "./hcb";
+import { ADMIN_SLACK_ID } from "./config";
+import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
@@ -22,6 +23,7 @@ const DONATION_TAG = "[hq-claude-donation]";
 const SKIPPED_PAYEE_IDS = new Set([
     "rec6ZMl3UbXxdFRRM", // HQ
     "recUdRxJv3FImUgg0", // Clubs
+    "reckH1GVrF8KIVLAR", // Nobody (not using claude)
 ]);
 
 // A "payee" is a Claude Paying Org — one or more Claude Users share the same monthly bill,
@@ -42,6 +44,8 @@ interface PaymentRecord {
     id: string;
     month: string;
     paid: boolean;
+    paymentDate: string | undefined;
+    txnId: string | undefined;
     lateOne: boolean;
     lateTwo: boolean;
     demoted: boolean;
@@ -61,11 +65,17 @@ export interface MonthlyPaymentsSummary {
     missing: Payee[];
 }
 
+// Airtable names sometimes carry stray newlines/double spaces; they'd end up verbatim in HCB
+// payment messages and Slack DMs, so collapse all whitespace runs to single spaces.
+function cleanLabel(label: string): string {
+    return label.replace(/\s+/g, " ").trim();
+}
+
 function parsePayee(record: Airtable.Record<Airtable.FieldSet>, emailById: Map<string, string>): Payee {
     const claudeUserIds = (record.fields["Claude Users"] as string[]) ?? [];
     return {
         id: record.id,
-        label: (record.fields["Paid From"] as string) ?? record.id,
+        label: cleanLabel((record.fields["Paid From"] as string | undefined) ?? record.id),
         payingSlackId: record.fields["paying slack ID"] as string | undefined,
         claudeUserIds,
         claudeUserEmails: claudeUserIds.map((id) => emailById.get(id) ?? "unknown"),
@@ -85,6 +95,8 @@ function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): Payment
         id: record.id,
         month: record.fields["Month"] as string,
         paid: Boolean(record.fields["date of payment"]),
+        paymentDate: record.fields["date of payment"] as string | undefined,
+        txnId: record.fields["txn"] as string | undefined,
         lateOne: Boolean(record.fields["Late One "]),
         lateTwo: Boolean(record.fields["Late two"]),
         demoted: Boolean(record.fields["Demoted"]),
@@ -92,7 +104,7 @@ function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): Payment
     };
 }
 
-function currentMonthLabel(): string {
+export function currentMonthLabel(): string {
     const now = new Date();
     return `${now.toLocaleString("en-US", { month: "long" })} ${now.getFullYear()}`;
 }
@@ -138,15 +150,16 @@ async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: str
     return url.toString();
 }
 
-function buildDisbursementUrl(payee: Payee, month: string): string | undefined {
-    if (!payee.hcbOrgSource) return undefined;
-
+function buildDisbursementUrl(payee: Payee, month: string, paymentCode: string | undefined): string {
     const amountCents = Math.round(payee.amountDueMonthly * 100);
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
-    url.searchParams.set("source_event_id", payee.hcbOrgSource);
+    // Without a known source org the payer just picks one on HCB's form.
+    if (payee.hcbOrgSource) url.searchParams.set("source_event_id", payee.hcbOrgSource);
     url.searchParams.set("event_id", "hq-claude-clearinghouse");
     url.searchParams.set("amount", String(amountCents));
-    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}`);
+    // Embeds the same PAY-/REC- markers the donation link does (see paymentCodesLabel) —
+    // findTransferMatch requires this code to actually count a transfer as payment.
+    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}${paymentCodesLabel(payee, paymentCode)}`);
     return url.toString();
 }
 
@@ -163,10 +176,8 @@ async function notify(
     }
     const leadPayeeEmail = payee.claudeUserEmails[0] ?? "unknown@hackclub.com";
     const donationLink = await buildDonationUrl(payee, leadPayeeEmail, month, paymentCode);
-    const disbursementLink = buildDisbursementUrl(payee, month);
-    const disbursementLine = disbursementLink
-        ? `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>`
-        : "";
+    const disbursementLink = buildDisbursementUrl(payee, month, paymentCode);
+    const disbursementLine = `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>`;
     const message = `${headline}\n\n*Amount owed:* ${describePayee(payee)}\n<${donationLink}|Donate here>${disbursementLine}`;
 
     if (skipSlack) {
@@ -178,7 +189,8 @@ async function notify(
 
 async function findPaymentForMonth(payee: Payee, month: string): Promise<PaymentRecord | undefined> {
     const records = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
-    const match = records.find((r) => r.fields["Month"] === month);
+    // Invite-seat payments also carry a Month but aren't the group's monthly bill.
+    const match = records.find((r) => r.fields["Month"] === month && !isInviteCode(r.fields[PAYMENT_CODE_FIELD]));
     return match ? parsePaymentRecord(match) : undefined;
 }
 
@@ -198,48 +210,37 @@ function messageMatchesPayee(message: string, payee: Payee, paymentCode: string 
     return false;
 }
 
-// In test mode (index.ts's TEST_MODE, threaded down as `testMode` here), a real $1 donation
-// is accepted as "the" payment regardless of what's actually owed — lets us validate the
-// whole matching pipeline against production HCB data without donating the full monthly
-// amount. Only takes effect when checkMonthlyPayments is scoped to a single test payee.
-const TEST_MODE_DONATION_CENTS = 100;
-
-// Matches a donation made via the hq-claude-clearinghouse donation page by its embedded
-// PAY-/REC- code, with amount + month kept as a sanity check against a stray code collision.
+// Matches a donation made via the hq-claude-clearinghouse donation page: the amount must
+// match exactly, in the right month, with the payee's own PAY-/REC- code embedded in the
+// donation message — no leniency, a donation that doesn't carry the code never counts.
 function findDonationMatch(
     payee: Payee,
     month: string,
     donations: HcbDonation[],
-    paymentCode: string | undefined,
-    testMode: boolean
+    paymentCode: string | undefined
 ): HcbDonation | undefined {
     const expectedCents = Math.round(payee.amountDueMonthly * 100);
     return donations.find(
-        (d) =>
-            (d.amount_cents === expectedCents || (testMode && d.amount_cents === TEST_MODE_DONATION_CENTS)) &&
-            isSameMonth(d.date, month) &&
-            messageMatchesPayee(d.message, payee, paymentCode)
+        (d) => d.amount_cents === expectedCents && isSameMonth(d.date, month) && messageMatchesPayee(d.message, payee, paymentCode)
     );
 }
 
-// Matches an incoming disbursement transfer from the payee's own HCB org (source_event_id).
-async function findTransferMatch(
+// Matches an incoming disbursement transfer (the source org may or may not be known —
+// see buildDisbursementUrl): same rule as donations — amount + month + the payee's own
+// PAY-/REC- code embedded in the transfer memo is required, not just an amount coincidence.
+function findTransferMatch(
     payee: Payee,
     month: string,
-    transactions: HcbTransaction[]
-): Promise<HcbTransaction | undefined> {
-    if (!payee.hcbOrgSource) return undefined;
-
-    const orgName = await getOrgName(payee.hcbOrgSource);
-    if (!orgName) return undefined;
-
+    transactions: HcbTransaction[],
+    paymentCode: string | undefined
+): HcbTransaction | undefined {
     const expectedCents = Math.round(payee.amountDueMonthly * 100);
     return transactions.find(
         (t) =>
             t.type === "transfer" &&
             t.amount_cents === expectedCents &&
             isSameMonth(t.date, month) &&
-            t.memo.toLowerCase().includes(orgName.toLowerCase())
+            messageMatchesPayee(t.memo, payee, paymentCode)
     );
 }
 
@@ -264,13 +265,12 @@ async function detectPayment(
     month: string,
     donations: HcbDonation[],
     transactions: HcbTransaction[],
-    paymentCode: string | undefined,
-    testMode: boolean
+    paymentCode: string | undefined
 ): Promise<DetectedPayment | undefined> {
-    const transfer = await findTransferMatch(payee, month, transactions);
+    const transfer = findTransferMatch(payee, month, transactions, paymentCode);
     if (transfer) return { id: transfer.id, date: toDateOnly(transfer.date) };
 
-    const donation = findDonationMatch(payee, month, donations, paymentCode, testMode);
+    const donation = findDonationMatch(payee, month, donations, paymentCode);
     if (donation) return { id: donation.id, date: toDateOnly(donation.date), donationMessage: donation.message };
 
     return undefined;
@@ -416,6 +416,27 @@ async function escalateLate(
     return payment;
 }
 
+/**
+ * DMs the admin that a group was deactivated and that its members' Claude seats need
+ * removing. Seats that auto-demotion already pulled are listed separately from the ones
+ * that still need manual removal (demoteToNoClaude has DMed the reason for those).
+ */
+async function notifyAdminDeactivated(payee: Payee, month: string, demoted: boolean[], skipSlack: boolean): Promise<void> {
+    const removed = payee.claudeUserEmails.filter((_, i) => demoted[i]);
+    const toRemove = payee.claudeUserEmails.filter((_, i) => !demoted[i]);
+
+    const lines = [`🚫 *${payee.label}* was deactivated for a missing *${month}* payment.`];
+    if (toRemove.length > 0) lines.push(`*Remove their Claude seat(s) manually:*\n${toRemove.map((e) => `• ${e}`).join("\n")}`);
+    if (removed.length > 0) lines.push(`_Seat(s) already removed automatically:_\n${removed.map((e) => `• ${e}`).join("\n")}`);
+    const message = lines.join("\n\n");
+
+    if (skipSlack) {
+        console.log(`[billing] DRY RUN — would DM admin:\n${message}`);
+        return;
+    }
+    await sendSlackDm(ADMIN_SLACK_ID, message);
+}
+
 async function deactivate(
     payee: Payee,
     payment: PaymentRecord,
@@ -426,12 +447,15 @@ async function deactivate(
     if (dryRun) {
         console.log(`[billing] DRY RUN — would deactivate Claude access for ${payee.label} (missing ${month} payment)`);
     } else {
-        await Promise.all(payee.claudeUserIds.map((id) => demoteToNoClaude(id)));
+        const demoted = await Promise.all(payee.claudeUserIds.map((id) => demoteToNoClaude(id)));
         await updateRecords(PAYMENTS_TABLE, [{ id: payment.id, fields: { Demoted: true } }]);
         await updateRecords(
             CLAUDE_USERS_TABLE,
             payee.claudeUserIds.map((id) => ({ id, fields: { "account deactivated": true } }))
         );
+        // After the writes: if one throws, the next run retries the whole deactivation, and
+        // we don't want the admin DMed twice for it.
+        await notifyAdminDeactivated(payee, month, demoted, skipSlack);
         console.log(`[billing] ${payee.label}: deactivated Claude access for missing ${month} payment`);
     }
     await notify(
@@ -449,7 +473,6 @@ async function processPayee(
     donations: HcbDonation[],
     transactions: HcbTransaction[],
     existingPaymentCodes: Set<string>,
-    testMode: boolean,
     dryRun = false,
     skipSlack = dryRun
 ): Promise<PayeeOutcome | undefined> {
@@ -463,7 +486,7 @@ async function processPayee(
         // No Payments record linked to this payee for this month yet, so there's no
         // PAY-code to match against — only the payee's own stable REC-code can identify a
         // donation made ahead of time.
-        const detected = await detectPayment(payee, month, donations, transactions, undefined, testMode);
+        const detected = await detectPayment(payee, month, donations, transactions, undefined);
 
         const adoptable = detected?.donationMessage ? await findAdoptablePaymentRecord(detected.donationMessage) : undefined;
         if (adoptable) {
@@ -477,7 +500,7 @@ async function processPayee(
     let recordUpdated = false;
 
     if (!payment.paid) {
-        const detected = await detectPayment(payee, month, donations, transactions, payment.paymentCode, testMode);
+        const detected = await detectPayment(payee, month, donations, transactions, payment.paymentCode);
         if (detected) {
             if (dryRun) {
                 console.log(`[billing] DRY RUN — would mark payment ${detected.id} detected for ${payee.label} (${month})`);
@@ -540,17 +563,86 @@ export function isBillingDay(): boolean {
     return new Date().getDate() === BILLING_DAY;
 }
 
+export interface PaymentHistoryEntry {
+    month: string;
+    paid: boolean;
+    paymentDate: string | undefined;
+    txnId: string | undefined;
+    lateOne: boolean;
+    lateTwo: boolean;
+    demoted: boolean;
+}
+
+export interface PaymentHistory {
+    payeeLabel: string;
+    amountDueMonthly: number;
+    // Most recent month first.
+    entries: PaymentHistoryEntry[];
+}
+
+// "September 2026" -> a timestamp, so history entries can be sorted newest-first —
+// Payments records don't carry a real date field, just this human label.
+function monthSortKey(month: string): number {
+    const [monthName, year] = month.split(" ");
+    return new Date(`${monthName} 1, ${year}`).getTime();
+}
+
+/**
+ * Looks up the Claude payment history for whoever's Slack ID this is — used by the
+ * Slack app's Home tab so a user can see their own group's pay status without anyone
+ * having to look it up in Airtable. Returns undefined if this Slack ID isn't linked to
+ * a Claude User record, or that user isn't tied to any paying org. A person can be
+ * linked to more than one paying org (e.g. as a member of several groups), so this
+ * returns one entry per linked org rather than assuming just the first.
+ */
+export async function getPaymentHistoryForSlackUser(slackId: string): Promise<PaymentHistory[] | undefined> {
+    const userRecords = await getRecords(CLAUDE_USERS_TABLE, {
+        filterByFormula: `{Slack ID} = "${slackId}"`,
+    });
+    if (userRecords.length > 1) {
+        // A Slack ID should map to exactly one Claude User record — more than one means
+        // an Airtable data mistake (two people's records pointing at the same Slack
+        // account), not a real multi-account scenario. We still pick one below so the
+        // Home tab shows *something*, but whichever isn't picked is silently unreachable
+        // by Slack DMs until someone fixes the "Slack ID" field on the extra record(s).
+        const emails = userRecords.map((r) => r.fields["Email"]).join(", ");
+        console.warn(`[billing] Slack ID ${slackId} matches ${userRecords.length} Claude User records (${emails}) — Airtable data needs fixing.`);
+    }
+    const userRecord = userRecords[0];
+    if (!userRecord) return undefined;
+
+    const orgIds = (userRecord.fields["Claude Paying Orgs"] as string[]) ?? [];
+    if (orgIds.length === 0) return undefined;
+
+    const emailById = new Map([[userRecord.id, userRecord.fields["Email"] as string]]);
+
+    return Promise.all(
+        orgIds.map(async (orgId) => {
+            const orgRecord = await getRecord(ORGS_TABLE, orgId);
+            const payee = parsePayee(orgRecord, emailById);
+
+            const paymentRecords = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
+            // Invite-seat payments (see invites.ts) aren't monthly bills.
+            const entries = paymentRecords
+                .filter((record) => record.fields["Month"] && !isInviteCode(record.fields[PAYMENT_CODE_FIELD]))
+                .map(parsePaymentRecord)
+                .sort((a, b) => monthSortKey(b.month) - monthSortKey(a.month));
+
+            return { payeeLabel: payee.label, amountDueMonthly: payee.amountDueMonthly, entries };
+        })
+    );
+}
+
 export async function checkMonthlyPayments(
     onlyEmail?: string,
     dryRun = false,
     skipSlack = dryRun
 ): Promise<MonthlyPaymentsSummary | undefined> {
     // Being scoped to a single payee (via onlyEmail) *is* test mode — this is index.ts's
-    // TEST_MODE plumbed through as TEST_EMAIL. Test mode also skips the isBillingDay()
-    // gate (so it can be run and re-run any day of the month) and accepts a real $1
-    // donation as a stand-in for whatever the payee actually owes, so the whole matching
-    // pipeline can be validated against production HCB data on demand — see
-    // TEST_MODE_DONATION_CENTS.
+    // TEST_MODE plumbed through as TEST_EMAIL. Test mode only skips the isBillingDay()
+    // gate (so it can be run and re-run any day of the month) — actual payment matching
+    // (see findDonationMatch/findTransferMatch) always requires the exact amount plus the
+    // payee's own PAY-/REC- code, test mode or not.
     const testMode = Boolean(onlyEmail);
 
     if (!testMode && !isBillingDay()) return undefined;
@@ -582,7 +674,7 @@ export async function checkMonthlyPayments(
     const outcomes = (
         await Promise.all(
             payees.map((p) =>
-                processPayee(p, month, donations, transactions, existingPaymentCodes, testMode, dryRun, skipSlack)
+                processPayee(p, month, donations, transactions, existingPaymentCodes, dryRun, skipSlack)
             )
         )
     ).filter((o): o is PayeeOutcome => o !== undefined);
@@ -594,4 +686,60 @@ export async function checkMonthlyPayments(
         paid: outcomes.filter((o) => o.paid).map((o) => o.payee),
         missing: outcomes.filter((o) => !o.paid).map((o) => o.payee),
     };
+}
+
+export interface PayeeStatus {
+    label: string;
+    amountDueMonthly: number;
+    month: string;
+    /** Human-readable one-liner, e.g. "✅ paid on 2026-10-01". */
+    summary: string;
+}
+
+/**
+ * Read-only payment status for every group a user belongs to: looks at this month's Payments
+ * record and HCB, but never writes to Airtable, DMs anyone, or advances late/demotion steps
+ * (unlike checkMonthlyPayments). Safe to call on demand from the Slack admin UI.
+ * @param email - The user's email (case-insensitive).
+ * @returns one status per group, or an empty array if the user isn't in any group yet.
+ */
+export async function getPaymentStatusForEmail(email: string): Promise<PayeeStatus[]> {
+    const wanted = email.trim().toLowerCase();
+    const userRecords = await getRecords(CLAUDE_USERS_TABLE);
+    const user = userRecords.find((r) => String(r.fields["Email"] ?? "").toLowerCase() === wanted);
+    const orgIds = new Set((user?.fields["Claude Paying Orgs"] as string[] | undefined) ?? []);
+    if (orgIds.size === 0) return [];
+
+    const emailById = new Map(userRecords.map((r) => [r.id, r.fields["Email"] as string]));
+    const orgRecords = await getRecords(ORGS_TABLE);
+    const payees = orgRecords
+        .filter((r) => orgIds.has(r.id))
+        .map((r) => parsePayee(r, emailById))
+        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id));
+
+    const month = currentMonthLabel();
+    const since = paymentLookbackStart();
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+
+    return Promise.all(
+        payees.map(async (payee): Promise<PayeeStatus> => {
+            const payment = await findPaymentForMonth(payee, month);
+            const base = { label: payee.label, amountDueMonthly: payee.amountDueMonthly, month };
+
+            if (payment?.paid) {
+                return { ...base, summary: `✅ paid${payment.paymentDate ? ` on ${payment.paymentDate}` : ""}` };
+            }
+
+            const detected = await detectPayment(payee, month, donations, transactions, payment?.paymentCode);
+            if (detected) {
+                return { ...base, summary: `🟡 payment found on HCB (${detected.id}, ${detected.date}) but not recorded yet — the next billing check will record it` };
+            }
+
+            if (!payment) return { ...base, summary: "⚪ no payment record for this month yet, and nothing on HCB" };
+            if (payment.demoted) return { ...base, summary: "🚫 missing — access deactivated" };
+            if (payment.lateTwo) return { ...base, summary: "🔴 missing (second late notice sent)" };
+            if (payment.lateOne) return { ...base, summary: "🟠 missing (late notice sent)" };
+            return { ...base, summary: "⚪ missing, not yet flagged late" };
+        })
+    );
 }

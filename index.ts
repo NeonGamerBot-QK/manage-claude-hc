@@ -1,24 +1,14 @@
 import { getHqTransactions, isAnthropicCharge, handleAnthropicCharge } from "./modules/hcb";
 import { checkMonthlyPayments } from "./modules/billing";
+import { checkPendingInvites, describeInvite } from "./modules/invites";
+import { startSlackApp } from "./modules/slackApp";
+import { status } from "./modules/status";
+import { TEST_MODE, TEST_EMAIL, DRY_RUN, SKIP_SLACK, POLL_INTERVAL_MS, DAILY_INTERVAL_MS } from "./modules/config";
 
 console.log("I AM ON, I AM CLAUDEEE");
 
-// Test mode restricts all real side effects (billing reminders/demotions, HCB charge
-// handling) to a single email, so we can safely dry-run against production data.
-const TEST_MODE = true;
-const TEST_EMAIL = "neon@hackclub.com";
-
-// Dry run mode runs against full production data (unlike TEST_MODE) but suppresses real
-// side effects — logs what would happen instead.
-//   DRY_RUN=true — suppresses everything (Slack DMs, Airtable writes, demotions, invoice emails)
-//   DRY_RUN=2    — Airtable writes/demotions/invoice emails still run for real, only Slack DMs are logged instead of sent
-const DRY_RUN = process.env.DRY_RUN === "true";
-const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 if (DRY_RUN) console.log("[startup] DRY RUN MODE — no real side effects will be applied");
 else if (SKIP_SLACK) console.log("[startup] DRY RUN MODE (2) — real Airtable/demotion actions, Slack DMs suppressed");
-
-const POLL_INTERVAL_MS = 5 * 60 * 1000;   // poll HCB every 5 min
-const DAILY_INTERVAL_MS = 60 * 60 * 1000; // billing check every hour (isBillingDay gates it, except in TEST_MODE)
 
 // Track processed transaction IDs to avoid double-handling
 const seenTxIds = new Set<string>();
@@ -40,15 +30,35 @@ async function pollHqTransactions(): Promise<void> {
                 await handleAnthropicCharge(tx, DRY_RUN);
             }
         }
+        status.lastPollAt = new Date();
+        status.seenTxCount = seenTxIds.size;
+        status.lastPollError = undefined;
     } catch (err) {
         console.error("[poll] HCB transaction error:", err);
+        status.lastPollError = err instanceof Error ? err.message : String(err);
+    }
+}
+
+async function pollPendingInvites(): Promise<void> {
+    try {
+        const { waiting, paid } = await checkPendingInvites(DRY_RUN);
+        if (waiting.length + paid.length === 0) return;
+
+        console.log(`[invites] Pending users (${waiting.length + paid.length}): ${waiting.length} waiting on payment, ${paid.length} paid this check`);
+        for (const invite of waiting) console.log(`[invites]   waiting: ${describeInvite(invite)}`);
+        for (const invite of paid) console.log(`[invites]   paid: ${describeInvite(invite)}`);
+    } catch (err) {
+        console.error("[invites] pending invite check error:", err);
     }
 }
 
 async function runDailyChecks(): Promise<void> {
     try {
         const summary = await checkMonthlyPayments(TEST_MODE ? TEST_EMAIL : undefined, DRY_RUN, SKIP_SLACK);
+        status.lastDailyCheckAt = new Date();
+        status.lastDailyCheckError = undefined;
         if (!summary) return;
+        status.lastDailySummary = summary;
 
         const paidEmails = summary.paid.flatMap((p) => p.claudeUserEmails);
         console.log(`[daily] ${summary.updatedCount} payment record(s) updated for ${summary.month}`);
@@ -56,12 +66,19 @@ async function runDailyChecks(): Promise<void> {
         console.log(`[daily] Still missing payment (${summary.missing.length} payee(s))`);
     } catch (err) {
         console.error("[daily] Billing check error:", err);
+        status.lastDailyCheckError = err instanceof Error ? err.message : String(err);
     }
 }
+
+// Slack app connects first — modules/slack.ts routes DMs and lookups through its client,
+// so anything triggered by the initial runs below needs the connection already up.
+await startSlackApp();
 
 // Initial runs on startup
 await pollHqTransactions();
 await runDailyChecks();
+await pollPendingInvites();
 
 setInterval(pollHqTransactions, POLL_INTERVAL_MS);
+setInterval(pollPendingInvites, POLL_INTERVAL_MS);
 setInterval(runDailyChecks, DAILY_INTERVAL_MS);
