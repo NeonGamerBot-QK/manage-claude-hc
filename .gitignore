@@ -39,3 +39,6 @@ data.csv
 *.log
 # HCB OAuth tokens (live secrets)
 creds.json
+
+# last billing run timestamp (local state)
+billing-state.json

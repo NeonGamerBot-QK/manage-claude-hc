@@ -1,9 +1,10 @@
 import { getHqTransactions, isAnthropicCharge, handleAnthropicCharge } from "./modules/hcb";
 import { checkMonthlyPayments } from "./modules/billing";
 import { checkPendingInvites, describeInvite } from "./modules/invites";
+import { ensureBillingStateFile, isBillingRunDue, recordBillingRun } from "./modules/billingSchedule";
 import { startSlackApp } from "./modules/slackApp";
 import { status } from "./modules/status";
-import { TEST_MODE, TEST_EMAIL, DRY_RUN, SKIP_SLACK, POLL_INTERVAL_MS, DAILY_INTERVAL_MS } from "./modules/config";
+import { TEST_MODE, TEST_EMAIL, DRY_RUN, SKIP_SLACK, POLL_INTERVAL_MS, BILLING_CHECK_INTERVAL_MS } from "./modules/config";
 
 console.log("I AM ON, I AM CLAUDEEE");
 
@@ -70,15 +71,31 @@ async function runDailyChecks(): Promise<void> {
     }
 }
 
+/**
+ * Runs the billing cycle if a week has passed since the last one (tracked in billing-state.json).
+ * The run is recorded *before* it starts: billing escalates one late step per run, so a crash or
+ * restart mid-run must not cause an immediate second run that skips ahead a step. A dry run never
+ * touches the file, so previewing doesn't use up the week.
+ */
+async function runBillingIfDue(): Promise<void> {
+    if (!(await isBillingRunDue())) return;
+
+    if (!DRY_RUN) await recordBillingRun();
+    await runDailyChecks();
+}
+
 // Slack app connects first — modules/slack.ts routes DMs and lookups through its client,
 // so anything triggered by the initial runs below needs the connection already up.
 await startSlackApp();
 
 // Initial runs on startup
 await pollHqTransactions();
-await runDailyChecks();
+await ensureBillingStateFile();
+// Billing is NOT run at startup — it runs once a week via runBillingIfDue. The one exception is a
+// dry run, which previews a cycle immediately (it never writes the state file).
+if (DRY_RUN) await runDailyChecks();
 await pollPendingInvites();
 
 setInterval(pollHqTransactions, POLL_INTERVAL_MS);
 setInterval(pollPendingInvites, POLL_INTERVAL_MS);
-setInterval(runDailyChecks, DAILY_INTERVAL_MS);
+setInterval(runBillingIfDue, BILLING_CHECK_INTERVAL_MS);

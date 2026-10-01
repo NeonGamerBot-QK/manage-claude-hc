@@ -2,12 +2,11 @@ import { getRecords, getRecord, createRecords, updateRecords } from "./airtable"
 import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
-import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD } from "./config";
+import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS, LATE_TWO_AFTER_DAYS, DEACTIVATE_AFTER_DAYS } from "./config";
 import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
-const BILLING_DAY = parseInt(process.env.BILLING_DAY ?? "1", 10);
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
 const PAYMENTS_TABLE = process.env.AIRTABLE_PAYMENTS_TABLE ?? "Payments";
@@ -48,6 +47,7 @@ interface PaymentRecord {
     lateTwo: boolean;
     demoted: boolean;
     paymentCode: string | undefined;
+    createdAt: Date;
 }
 
 interface PayeeOutcome {
@@ -119,6 +119,7 @@ function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): Payment
         lateTwo: Boolean(record.fields["Late two"]),
         demoted: Boolean(record.fields["Demoted"]),
         paymentCode: record.fields[PAYMENT_CODE_FIELD] as string | undefined,
+        createdAt: new Date((record as unknown as { _rawJson: { createdTime: string } })._rawJson.createdTime),
     };
 }
 
@@ -539,14 +540,26 @@ async function processPayee(
 
     if (payment.demoted) return { payee, updated: false, paid: false };
 
-    const afterEscalation =
-        payment.lateOne && payment.lateTwo ? payment : await escalateLate(payee, payment, month, dryRun, skipSlack);
-    if (afterEscalation !== payment) recordUpdated = true;
+    // One escalation step per run at most, and only once the record is old enough for that step.
+    // Gating on the record's age (not just on which flags are set) is what guarantees "Late One"
+    // can never land an hour after a record was created, whatever triggers the run.
+    const ageDays = (Date.now() - payment.createdAt.getTime()) / 86_400_000;
+    const bothLateSent = payment.lateOne && payment.lateTwo;
+    const requiredAgeDays = !payment.lateOne ? LATE_ONE_AFTER_DAYS : !payment.lateTwo ? LATE_TWO_AFTER_DAYS : DEACTIVATE_AFTER_DAYS;
 
-    if (afterEscalation.lateOne && afterEscalation.lateTwo) {
-        await deactivate(payee, afterEscalation, month, dryRun, skipSlack);
-        recordUpdated = true;
+    if (ageDays < requiredAgeDays) {
+        console.log(
+            `[billing] ${payee.label}: unpaid for ${month}, next step not due yet (record is ${ageDays.toFixed(1)}d old, needs ${requiredAgeDays}d)`
+        );
+        return { payee, updated: recordUpdated, paid: false };
     }
+
+    if (bothLateSent) {
+        await deactivate(payee, payment, month, dryRun, skipSlack);
+    } else {
+        await escalateLate(payee, payment, month, dryRun, skipSlack);
+    }
+    recordUpdated = true;
 
     return { payee, updated: recordUpdated, paid: false };
 }
@@ -574,10 +587,6 @@ export async function recordHcbSourceOrg(orgId: string, orgLabel: string, source
 
     await updateRecords(ORGS_TABLE, [{ id: orgId, fields: { "HCB Source Org": source.name } }]);
     console.log(`Set "HCB Source Org" for "${orgLabel}" to "${source.name}".`);
-}
-
-export function isBillingDay(): boolean {
-    return new Date().getDate() === BILLING_DAY;
 }
 
 export interface PaymentHistoryEntry {
@@ -657,15 +666,10 @@ export async function checkMonthlyPayments(
     dryRun = false,
     skipSlack = dryRun
 ): Promise<MonthlyPaymentsSummary | undefined> {
-    // Being scoped to a single payee (via onlyEmail) *is* test mode — this is index.ts's
-    // TEST_MODE plumbed through as TEST_EMAIL. Test mode only skips the isBillingDay()
-    // gate (so it can be run and re-run any day of the month) — actual payment matching
-    // (see findDonationMatch/findTransferMatch) always requires the exact amount plus the
-    // payee's own PAY-/REC- code, test mode or not.
-    const testMode = Boolean(onlyEmail);
-
-    if (!testMode && !isBillingDay()) return undefined;
-
+    // The caller decides *when* billing runs (see index.ts / billingSchedule.ts); this just does
+    // the work. Scoping to a single email is index.ts's TEST_MODE plumbed through as TEST_EMAIL.
+    // Payment matching (see findDonationMatch/findTransferMatch) always requires the exact amount
+    // plus the payee's own PAY-/REC- code, scoped or not.
     const modeLabel = dryRun ? " (DRY RUN)" : skipSlack ? " (Slack DMs suppressed)" : "";
     console.log(`[billing] Running monthly payment check${modeLabel}`);
     const userRecords = await getRecords(CLAUDE_USERS_TABLE);

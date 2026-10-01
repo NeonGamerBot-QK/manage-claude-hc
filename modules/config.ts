@@ -16,8 +16,19 @@ export const DRY_RUN = process.env.DRY_RUN === "true";
 export const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 
 export const POLL_INTERVAL_MS = 5 * 60 * 1000;   // poll HCB every 5 min
-export const DAILY_INTERVAL_MS = 60 * 60 * 1000; // billing check every hour (isBillingDay gates it, except in TEST_MODE)
+// The billing cycle itself runs once a week (see modules/billingSchedule.ts); this is just how
+// often the bot checks whether a run is due.
+export const BILLING_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+export const BILLING_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Per-seat monthly prices (USD). A Claude Users row's "premium" checkbox picks the rate.
 export const SEAT_PRICE_USD = 8;
 export const PREMIUM_SEAT_PRICE_USD = 40;
+
+// Minimum age of a month's Payments record before each escalation step may happen. Measured from
+// the record's creation (not from the last run), so no restart, extra run, or record created
+// outside the weekly cycle can skip ahead. Slightly under 7/14/21 days so the weekly runs, which
+// land at ~7/14/21 days old, always clear them despite scheduling jitter.
+export const LATE_ONE_AFTER_DAYS = 6;
+export const LATE_TWO_AFTER_DAYS = 13;
+export const DEACTIVATE_AFTER_DAYS = 20;
