@@ -86,7 +86,6 @@ async function buildPaymentUrl(email: string, paymentCode: string, amountUsd: nu
 /** HCB transfer form for people paying from their own HCB org; findInvitePayment matches its memo. */
 function buildDisbursementUrl(email: string, paymentCode: string, amountUsd: number): string {
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
-    url.searchParams.set("event_id", "hq-claude-clearinghouse");
     url.searchParams.set("amount", String(Math.round(amountUsd * 100)));
     url.searchParams.set("message", buildPaymentMessage(email, paymentCode));
     return url.toString();

@@ -18,11 +18,9 @@ const PAYMENT_CODE_FIELD = "payment-id-confirmation";
 // codes embedded in the donation "message" field instead.
 const DONATION_TAG = "[hq-claude-donation]";
 
-// "HQ" and "Clubs" are internal Hack Club orgs, not real payees — they never owe a bill,
-// so billing checks skip them entirely rather than DMing/escalating/deactivating for them.
+// Orgs billing ignores entirely (no payment records, DMs, late notices or deactivation).
+// HQ and Clubs used to be listed here as internal orgs, but they're billed like everyone else now.
 const SKIPPED_PAYEE_IDS = new Set([
-    "rec6ZMl3UbXxdFRRM", // HQ
-    "recUdRxJv3FImUgg0", // Clubs
     "reckH1GVrF8KIVLAR", // Nobody (not using claude)
 ]);
 
@@ -175,7 +173,6 @@ function buildDisbursementUrl(payee: Payee, month: string, paymentCode: string |
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
     // Without a known source org the payer just picks one on HCB's form.
     if (payee.hcbOrgSource) url.searchParams.set("source_event_id", payee.hcbOrgSource);
-    url.searchParams.set("event_id", "hq-claude-clearinghouse");
     url.searchParams.set("amount", String(amountCents));
     // Embeds the same PAY-/REC- markers the donation link does (see paymentCodesLabel) —
     // findTransferMatch requires this code to actually count a transfer as payment.
@@ -764,4 +761,85 @@ export async function getPaymentStatusForEmail(email: string): Promise<PayeeStat
             return { ...base, summary: "⚪ missing, not yet flagged late" };
         })
     );
+}
+
+export interface GroupPaymentInfo {
+    label: string;
+    amountDueMonthly: number;
+    /** The code to quote to people: this month's PAY- code if a record exists, else the group's stable REC- code. */
+    displayCode: string;
+    donationUrl: string;
+    transferUrl: string;
+    /** Who billing DMs for this group (the "paying slack ID", else the first member). */
+    leadSlackId: string | undefined;
+}
+
+/**
+ * Everything needed to tell someone how to pay a group's current month — the same codes and
+ * links billing's own DMs use, so a payment made through them is detected automatically.
+ * Read-only: never creates a Payments record.
+ * @throws if the group has neither a current PAY- code nor a recurring REC- code to quote.
+ */
+export async function getGroupPaymentInfo(orgId: string): Promise<GroupPaymentInfo> {
+    const userRecords = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
+    const payee = parsePayee(await getRecord(ORGS_TABLE, orgId), usersById);
+
+    const month = currentMonthLabel();
+    const paymentCode = (await findPaymentForMonth(payee, month))?.paymentCode;
+    const displayCode = paymentCode ? `PAY-${paymentCode}` : payee.recurringPayId ? `REC-${payee.recurringPayId}` : undefined;
+    if (!displayCode) throw new Error(`${payee.label} has no PAY- or REC- payment code to quote.`);
+
+    const leadEmail = payee.claudeUserEmails[0] ?? "unknown@hackclub.com";
+    return {
+        label: payee.label,
+        amountDueMonthly: payee.amountDueMonthly,
+        displayCode,
+        donationUrl: await buildDonationUrl(payee, leadEmail, month, paymentCode),
+        transferUrl: buildDisbursementUrl(payee, month, paymentCode),
+        leadSlackId: await resolveSlackId(payee),
+    };
+}
+
+/**
+ * Makes sure a group has a Payments record for the current month, creating it the same way the
+ * scheduled billing check would (month, group, members, fresh PAY- code). If the group's payment
+ * is already on HCB, the new record is stamped paid instead of left open. Never sends a DM.
+ * With dryRun, only reports what it would do.
+ * @returns the PAY- code of the (new or existing) record, or undefined for a dry run that would create one.
+ */
+export async function ensureCurrentMonthPaymentRecord(
+    orgId: string,
+    dryRun = false
+): Promise<{ created: boolean; paymentCode: string | undefined }> {
+    const userRecords = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
+    const payee = parsePayee(await getRecord(ORGS_TABLE, orgId), usersById);
+
+    const month = currentMonthLabel();
+    const existing = await findPaymentForMonth(payee, month);
+    if (existing) return { created: false, paymentCode: existing.paymentCode };
+    if (dryRun) return { created: false, paymentCode: undefined };
+
+    const [donations, transactions, existingCodes] = await Promise.all([
+        getHqDonations(paymentLookbackStart()),
+        getHqTransactions(paymentLookbackStart()),
+        fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
+    ]);
+    const detected = await detectPayment(payee, month, donations, transactions, undefined);
+
+    const paymentCode = generatePaymentCode(existingCodes);
+    const fields: Airtable.FieldSet = {
+        Month: month,
+        payee: [payee.id],
+        person: payee.claudeUserIds,
+        [PAYMENT_CODE_FIELD]: paymentCode,
+    };
+    if (detected) {
+        fields["date of payment"] = detected.date;
+        fields["txn"] = detected.id;
+    }
+    await createRecords(PAYMENTS_TABLE, [fields]);
+    console.log(`[billing] ${payee.label}: created ${month} payment record (${paymentCode})${detected ? `, already paid via ${detected.id}` : ""}`);
+    return { created: true, paymentCode };
 }
