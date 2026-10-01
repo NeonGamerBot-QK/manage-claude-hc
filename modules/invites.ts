@@ -16,7 +16,7 @@ import { currentMonthLabel } from "./billing";
 import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
 import type { HcbDonation, HcbTransaction } from "./hcb";
 import { sendSlackDm, inviteToChannel } from "./slack";
-import { ADMIN_SLACK_ID } from "./config";
+import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD } from "./config";
 import type Airtable from "airtable";
 
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
@@ -27,9 +27,6 @@ const DONATION_TAG = "[hq-claude-donation]";
 // Channel everyone with a paid Claude seat gets invited to.
 const CLAUDE_CHANNEL_ID = "C0AQ6K3SA6S";
 
-// Matches the prices shown in the Add Claude user form and the Airtable seat formula.
-const SEAT_PRICE_USD = 8;
-const PREMIUM_SEAT_PRICE_USD = 40;
 
 export interface NewInvite {
     email: string;

@@ -17,3 +17,7 @@ export const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 
 export const POLL_INTERVAL_MS = 5 * 60 * 1000;   // poll HCB every 5 min
 export const DAILY_INTERVAL_MS = 60 * 60 * 1000; // billing check every hour (isBillingDay gates it, except in TEST_MODE)
+
+// Per-seat monthly prices (USD). A Claude Users row's "premium" checkbox picks the rate.
+export const SEAT_PRICE_USD = 8;
+export const PREMIUM_SEAT_PRICE_USD = 40;

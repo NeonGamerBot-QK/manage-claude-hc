@@ -2,7 +2,7 @@ import { getRecords, getRecord, createRecords, updateRecords } from "./airtable"
 import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
-import { ADMIN_SLACK_ID } from "./config";
+import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD } from "./config";
 import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
@@ -71,15 +71,35 @@ function cleanLabel(label: string): string {
     return label.replace(/\s+/g, " ").trim();
 }
 
-function parsePayee(record: Airtable.Record<Airtable.FieldSet>, emailById: Map<string, string>): Payee {
+/** A Claude Users row reduced to what billing needs: who they are and what their seat costs. */
+interface SeatUser {
+    email: string;
+    monthlyUsd: number;
+}
+
+// Premium is read only from the "premium" checkbox on the Claude Users table. The group's own
+// "Amount Due Monthly" formula (Num Users × 8) is deliberately ignored: it can't see premium.
+function toSeatUser(record: Airtable.Record<Airtable.FieldSet>): SeatUser {
+    return {
+        email: record.fields["Email"] as string,
+        monthlyUsd: record.fields["premium"] ? PREMIUM_SEAT_PRICE_USD : SEAT_PRICE_USD,
+    };
+}
+
+/** Sum of every member's own rate; a member missing from the lookup counts as a standard seat. */
+function sumSeatPrices(userIds: string[], usersById: Map<string, SeatUser>): number {
+    return userIds.reduce((total, id) => total + (usersById.get(id)?.monthlyUsd ?? SEAT_PRICE_USD), 0);
+}
+
+function parsePayee(record: Airtable.Record<Airtable.FieldSet>, usersById: Map<string, SeatUser>): Payee {
     const claudeUserIds = (record.fields["Claude Users"] as string[]) ?? [];
     return {
         id: record.id,
         label: cleanLabel((record.fields["Paid From"] as string | undefined) ?? record.id),
         payingSlackId: record.fields["paying slack ID"] as string | undefined,
         claudeUserIds,
-        claudeUserEmails: claudeUserIds.map((id) => emailById.get(id) ?? "unknown"),
-        amountDueMonthly: (record.fields["Amount Due Monthly"] as number) ?? 0,
+        claudeUserEmails: claudeUserIds.map((id) => usersById.get(id)?.email ?? "unknown"),
+        amountDueMonthly: sumSeatPrices(claudeUserIds, usersById),
         paymentIds: (record.fields["Payments"] as string[]) ?? [],
         hcbOrgSource: record.fields["HCB Org Source"] as string | undefined,
         recurringPayId: record.fields[RECURRING_PAY_ID_FIELD] as string | undefined,
@@ -614,12 +634,14 @@ export async function getPaymentHistoryForSlackUser(slackId: string): Promise<Pa
     const orgIds = (userRecord.fields["Claude Paying Orgs"] as string[]) ?? [];
     if (orgIds.length === 0) return undefined;
 
-    const emailById = new Map([[userRecord.id, userRecord.fields["Email"] as string]]);
+    // Load every user (not just this one) so the group's total counts each member's own rate.
+    const allUsers = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
+    const usersById = new Map(allUsers.map((r) => [r.id, toSeatUser(r)]));
 
     return Promise.all(
         orgIds.map(async (orgId) => {
             const orgRecord = await getRecord(ORGS_TABLE, orgId);
-            const payee = parsePayee(orgRecord, emailById);
+            const payee = parsePayee(orgRecord, usersById);
 
             const paymentRecords = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
             // Invite-seat payments (see invites.ts) aren't monthly bills.
@@ -650,11 +672,11 @@ export async function checkMonthlyPayments(
     const modeLabel = dryRun ? " (DRY RUN)" : skipSlack ? " (Slack DMs suppressed)" : "";
     console.log(`[billing] Running monthly payment check${modeLabel}`);
     const userRecords = await getRecords(CLAUDE_USERS_TABLE);
-    const emailById = new Map(userRecords.map((r) => [r.id, r.fields["Email"] as string]));
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
 
     const orgRecords = await getRecords(ORGS_TABLE);
     let payees = orgRecords
-        .map((r) => parsePayee(r, emailById))
+        .map((r) => parsePayee(r, usersById))
         .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id));
 
     if (onlyEmail) {
@@ -710,11 +732,11 @@ export async function getPaymentStatusForEmail(email: string): Promise<PayeeStat
     const orgIds = new Set((user?.fields["Claude Paying Orgs"] as string[] | undefined) ?? []);
     if (orgIds.size === 0) return [];
 
-    const emailById = new Map(userRecords.map((r) => [r.id, r.fields["Email"] as string]));
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
     const orgRecords = await getRecords(ORGS_TABLE);
     const payees = orgRecords
         .filter((r) => orgIds.has(r.id))
-        .map((r) => parsePayee(r, emailById))
+        .map((r) => parsePayee(r, usersById))
         .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id));
 
     const month = currentMonthLabel();

@@ -78,7 +78,7 @@ async function buildAdminSectionBlocks(): Promise<KnownBlock[]> {
     };
 
     const [userRecords, orgRecords] = await Promise.all([
-        getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "Claude Paying Orgs"] }),
+        getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "Claude Paying Orgs", "premium"] }),
         getRecords(ORGS_TABLE, { fields: ["Paid From"] }),
     ]);
     const orgLabelById = new Map(orgRecords.map((r) => [r.id, (r.fields["Paid From"] as string) ?? r.id]));
@@ -87,6 +87,7 @@ async function buildAdminSectionBlocks(): Promise<KnownBlock[]> {
         .filter((r) => r.fields["Email"])
         .map((r) => ({
             email: r.fields["Email"] as string,
+            premium: Boolean(r.fields["premium"]),
             groups: ((r.fields["Claude Paying Orgs"] as string[] | undefined) ?? []).map((id) => orgLabelById.get(id) ?? id),
         }))
         .sort((a, b) => a.email.localeCompare(b.email));
@@ -100,7 +101,7 @@ async function buildAdminSectionBlocks(): Promise<KnownBlock[]> {
 
     const rows: KnownBlock[] = users.slice(0, MAX_ADMIN_USER_ROWS).map((user) => ({
         type: "section",
-        text: { type: "mrkdwn", text: `*${user.email}* — ${user.groups.join(", ") || "_no group yet (pending invite?)_"}` },
+        text: { type: "mrkdwn", text: `*${user.email}*${user.premium ? " ⭐ premium" : ""} — ${user.groups.join(", ") || "_no group yet (pending invite?)_"}` },
         accessory: {
             type: "button",
             text: { type: "plain_text", text: "Check now" },
