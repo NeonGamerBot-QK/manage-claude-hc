@@ -84,10 +84,11 @@ async function buildPaymentUrl(email: string, paymentCode: string, amountUsd: nu
 }
 
 /** HCB transfer form for people paying from their own HCB org; findInvitePayment matches its memo. */
-function buildDisbursementUrl(email: string, paymentCode: string, amountUsd: number): string {
+function buildDisbursementUrl(paymentCode: string, amountUsd: number): string {
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
     url.searchParams.set("amount", String(Math.round(amountUsd * 100)));
-    url.searchParams.set("message", buildPaymentMessage(email, paymentCode));
+    // Just the code, nothing else — keeps the transfer message short.
+    url.searchParams.set("message", `PAY-${paymentCode}`);
     return url.toString();
 }
 
@@ -123,7 +124,7 @@ export async function createPendingInvite(invite: NewInvite): Promise<CreatedInv
 
     const amountUsd = getSeatPrice(invite.premium);
     const paymentUrl = await buildPaymentUrl(invite.email, paymentCode, amountUsd);
-    const transferUrl = buildDisbursementUrl(invite.email, paymentCode, amountUsd);
+    const transferUrl = buildDisbursementUrl(paymentCode, amountUsd);
 
     if (invite.slackId) {
         await sendSlackDm(
@@ -184,7 +185,7 @@ function findInvitePayment(
     if (donation) return { id: donation.id, date: donation.date.slice(0, 10) };
 
     const transfer = transactions.find(
-        (t) => t.type === "transfer" && t.amount_cents === expectedCents && messageHasCode(t.memo, invite.paymentCode)
+        (t) => t.type === "transfer" && t.amount_cents === expectedCents && messageHasCode(`${t.memo} ${t.reason ?? ""}`, invite.paymentCode)
     );
     return transfer ? { id: transfer.id, date: transfer.date.slice(0, 10) } : undefined;
 }
@@ -222,31 +223,6 @@ export async function completeInvite(invite: PendingInvite, payment: { id: strin
     }
 }
 
-/**
- * Same-amount payments dated on/after the invite was created that don't carry any invite
- * code — usually someone who paid without using the pre-filled link. Never auto-accepted
- * (anyone could pay $8 without our code); logged so an admin can confirm and complete it
- * by hand with scripts/complete-invite.ts.
- */
-function findUnmatchedCandidates(
-    invite: PendingInvite,
-    donations: HcbDonation[],
-    transactions: HcbTransaction[]
-): { id: string; date: string; label: string }[] {
-    const expectedCents = Math.round(getSeatPrice(invite.premium) * 100);
-    const createdDate = invite.createdAt.toISOString().slice(0, 10);
-    const noInviteCode = (text: string) => !text.includes(`PAY-${INVITE_CODE_PREFIX}`);
-
-    return [
-        ...donations
-            .filter((d) => !d.refunded && d.amount_cents === expectedCents && d.date.slice(0, 10) >= createdDate && noInviteCode(d.message))
-            .map((d) => ({ id: d.id, date: d.date.slice(0, 10), label: `donation from ${d.donor.name}` })),
-        ...transactions
-            .filter((t) => t.type === "transfer" && t.amount_cents === expectedCents && t.date.slice(0, 10) >= createdDate && noInviteCode(t.memo))
-            .map((t) => ({ id: t.id, date: t.date.slice(0, 10), label: t.memo })),
-    ];
-}
-
 /** One-line description of a pending invite for log output. */
 export function describeInvite(invite: PendingInvite): string {
     return `${invite.email} (PAY-${invite.paymentCode}, $${getSeatPrice(invite.premium)})`;
@@ -273,11 +249,6 @@ export async function checkPendingInvites(dryRun = false): Promise<InviteCheckSu
         const payment = findInvitePayment(invite, donations, transactions);
         if (!payment) {
             summary.waiting.push(invite);
-            for (const candidate of findUnmatchedCandidates(invite, donations, transactions)) {
-                console.log(
-                    `[invites] ${invite.email}: possible payment with no invite code — ${candidate.id} (${candidate.label}, ${candidate.date}). If it's theirs: bun scripts/complete-invite.ts ${invite.email} ${candidate.id}`
-                );
-            }
             continue;
         }
         summary.paid.push(invite);

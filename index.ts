@@ -1,5 +1,5 @@
 import { getHqTransactions, isAnthropicCharge, handleAnthropicCharge } from "./modules/hcb";
-import { checkMonthlyPayments } from "./modules/billing";
+import { checkMonthlyPayments, recordDetectedPayments } from "./modules/billing";
 import { checkPendingInvites, describeInvite } from "./modules/invites";
 import { ensureBillingStateFile, isBillingRunDue, recordBillingRun } from "./modules/billingSchedule";
 import { startSlackApp } from "./modules/slackApp";
@@ -41,6 +41,16 @@ async function pollHqTransactions(): Promise<void> {
 }
 
 async function pollPendingInvites(): Promise<void> {
+    // Regular (non-invite) users: record payments as they land, so nobody waits on the weekly run.
+    try {
+        if (!TEST_MODE) {
+            const recorded = await recordDetectedPayments(DRY_RUN);
+            if (recorded.length > 0) console.log(`[invites] Recorded payment for ${recorded.length} existing payee(s): ${recorded.join(", ")}`);
+        }
+    } catch (err) {
+        console.error("[invites] payment detection error:", err);
+    }
+
     try {
         const { waiting, paid } = await checkPendingInvites(DRY_RUN);
         if (waiting.length + paid.length === 0) return;

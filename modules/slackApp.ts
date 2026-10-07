@@ -3,7 +3,8 @@ import type { KnownBlock } from "@slack/types";
 import { describeStatus } from "./status";
 import { lookupSlackIdByEmail } from "./slack";
 import { createPendingInvite } from "./invites";
-import { getPaymentHistoryForSlackUser, getPaymentStatusForEmail, type PaymentHistoryEntry } from "./billing";
+import { getClaudeStats, getPaymentHistoryForSlackUser, getPaymentStatusForEmail, type PaymentHistoryEntry } from "./billing";
+import { buildStatsBlocks } from "./statsView";
 import { getRecords, deleteRecords } from "./airtable";
 import { ADMIN_SLACK_ID } from "./config";
 
@@ -128,12 +129,34 @@ export async function publishHomeView(client: typeof slackClient, userId: string
             type: "home",
             blocks: [
                 ...paymentBlocks,
+                {
+                    type: "actions",
+                    elements: [{ type: "button", text: { type: "plain_text", text: "📊 Claude funding & stats" }, action_id: "open_stats" }],
+                },
                 { type: "divider" },
                 { type: "section", text: { type: "mrkdwn", text: describeStatus() } },
                 ...adminBlocks,
             ],
         },
     });
+}
+
+/**
+ * Swaps the user's Home tab for the public stats page (Home tabs can't link to another page, so
+ * "navigating" is just publishing a different view; opening Home again restores the main one).
+ */
+async function publishStatsView(client: typeof slackClient, userId: string): Promise<void> {
+    let blocks: KnownBlock[];
+    try {
+        blocks = buildStatsBlocks(await getClaudeStats());
+    } catch (err) {
+        console.error("[slack] failed to build stats page:", err);
+        blocks = [
+            { type: "section", text: { type: "mrkdwn", text: "⚠️ Couldn't load the stats right now — try again in a minute." } },
+            { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "← Back to home" }, action_id: "close_stats" }] },
+        ];
+    }
+    await client.views.publish({ user_id: userId, view: { type: "home", blocks } });
 }
 
 // Socket Mode opens an outbound websocket to Slack instead of running an HTTP server, so
@@ -163,6 +186,21 @@ app.event("app_home_opened", async ({ event, client }) => {
         await publishHomeView(client, event.user);
     } catch (err) {
         console.error("[slack] failed to publish App Home view:", err);
+    }
+});
+
+// Stats are aggregate-only and open to everyone, so these two actions deliberately skip isAdmin.
+app.action("open_stats", async ({ ack, body, client }) => {
+    await ack();
+    await publishStatsView(client, body.user.id);
+});
+
+app.action("close_stats", async ({ ack, body, client }) => {
+    await ack();
+    try {
+        await publishHomeView(client, body.user.id);
+    } catch (err) {
+        console.error("[slack] failed to restore Home view:", err);
     }
 });
 

@@ -40,7 +40,7 @@ async function fetchWithCreds(url: string): Promise<Response> {
  * running (e.g. hcb-auth.ts was just re-run), otherwise uses the refresh token.
  * @returns true if we now hold different credentials worth retrying with.
  */
-async function recoverFromUnauthorized(): Promise<boolean> {
+async function refreshAccessToken(): Promise<boolean> {
     const current = await getCreds();
 
     const onDisk = await readCredsFile();
@@ -58,6 +58,18 @@ async function recoverFromUnauthorized(): Promise<boolean> {
         console.error("[hcb] token refresh failed:", err);
         return false;
     }
+}
+
+// HCB rotates the refresh token on every use, so two simultaneous refreshes with the same token
+// make the second one fail (invalid_grant) and look like a revoked login. Calls that 401 together
+// (e.g. the parallel transaction + donation fetches) therefore share one in-flight refresh.
+let refreshInFlight: Promise<boolean> | undefined;
+
+function recoverFromUnauthorized(): Promise<boolean> {
+    refreshInFlight ??= refreshAccessToken().finally(() => {
+        refreshInFlight = undefined;
+    });
+    return refreshInFlight;
 }
 
 /** DMs the admin a fresh OAuth link (at most once per cooldown) when HCB auth is unrecoverable. */
@@ -139,6 +151,8 @@ const TX_KIND_FIELDS: HcbTransactionType[] = [
 export interface HcbTransaction {
     id: string;
     memo: string;
+    /** For transfers, the "What is the transfer for?" text the sender typed (carries our PAY- codes). */
+    reason?: string;
     amount_cents: number;
     date: string;
     type: HcbTransactionType;
@@ -163,6 +177,7 @@ interface RawHcbTransaction {
     memo: string;
     pending: boolean;
     card_charge?: { card?: { user?: { id: string; name: string } } };
+    transfer?: { reason?: string | null };
     [kind: string]: unknown;
 }
 
@@ -183,6 +198,7 @@ function normalizeTransaction(raw: RawHcbTransaction): HcbTransaction {
     return {
         id: raw.id,
         memo: raw.memo,
+        reason: raw.transfer?.reason ?? undefined,
         amount_cents: raw.amount_cents,
         date: raw.date,
         type,
@@ -273,7 +289,15 @@ async function fetchOrgName(slug: string): Promise<string | undefined> {
     }
 }
 
+/** Current spendable balance of the HQ org, in cents (v4 only returns it when asked via `expand`). */
+async function fetchHqBalanceCents(): Promise<number> {
+    const org = (await hcbFetch(`/organizations/${HQ_ORG_SLUG}`, { expand: "balance_cents" })) as { balance_cents?: number };
+    if (typeof org.balance_cents !== "number") throw new Error("HCB did not return balance_cents for the HQ org");
+    return org.balance_cents;
+}
+
 export const getHqTransactions = rateLimit(fetchHqTransactions, 100);
+export const getHqBalanceCents = rateLimit(fetchHqBalanceCents, 100);
 export const getHqDonations = rateLimit(fetchHqDonations, 100);
 export const getHqDonationLink = fetchHqDonationLink;
 export const getOrgName = rateLimit(fetchOrgName, 100);

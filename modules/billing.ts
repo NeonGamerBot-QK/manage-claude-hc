@@ -3,7 +3,7 @@ import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./payment
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
 import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS, LATE_TWO_AFTER_DAYS, DEACTIVATE_AFTER_DAYS } from "./config";
-import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
+import { getHqBalanceCents, getHqDonationLink, getHqDonations, getHqTransactions, isAnthropicCharge } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
@@ -151,9 +151,14 @@ async function resolveSlackId(payee: Payee): Promise<string | undefined> {
 // Embeds PAY-<code>/REC-<code> markers in the donation message so messageMatchesPayee can
 // find this donation later — PAY identifies this specific month's Payments record,
 // REC identifies the payee itself (recurring_pay_id), stable across months.
-function paymentCodesLabel(payee: Payee, paymentCode: string | undefined): string {
+function paymentCodesList(payee: Payee, paymentCode: string | undefined): string {
     const codes = [paymentCode && `PAY-${paymentCode}`, payee.recurringPayId && `REC-${payee.recurringPayId}`].filter(Boolean);
-    return codes.length > 0 ? ` (${codes.join(", ")})` : "";
+    return codes.join(", ");
+}
+
+function paymentCodesLabel(payee: Payee, paymentCode: string | undefined): string {
+    const codes = paymentCodesList(payee, paymentCode);
+    return codes ? ` (${codes})` : "";
 }
 
 async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: string, paymentCode: string | undefined): Promise<string> {
@@ -175,9 +180,9 @@ function buildDisbursementUrl(payee: Payee, month: string, paymentCode: string |
     // Without a known source org the payer just picks one on HCB's form.
     if (payee.hcbOrgSource) url.searchParams.set("source_event_id", payee.hcbOrgSource);
     url.searchParams.set("amount", String(amountCents));
-    // Embeds the same PAY-/REC- markers the donation link does (see paymentCodesLabel) —
-    // findTransferMatch requires this code to actually count a transfer as payment.
-    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}${paymentCodesLabel(payee, paymentCode)}`);
+    // The message is just the same PAY-/REC- codes the donation link embeds (nothing else, to keep
+    // it short) — findTransferMatch requires this code to actually count a transfer as payment.
+    url.searchParams.set("message", paymentCodesList(payee, paymentCode));
     return url.toString();
 }
 
@@ -258,7 +263,7 @@ function findTransferMatch(
             t.type === "transfer" &&
             t.amount_cents === expectedCents &&
             isSameMonth(t.date, month) &&
-            messageMatchesPayee(t.memo, payee, paymentCode)
+            messageMatchesPayee(`${t.memo} ${t.reason ?? ""}`, payee, paymentCode)
     );
 }
 
@@ -709,6 +714,165 @@ export async function checkMonthlyPayments(
         paid: outcomes.filter((o) => o.paid).map((o) => o.payee),
         missing: outcomes.filter((o) => !o.paid).map((o) => o.payee),
     };
+}
+
+/**
+ * Lightweight, frequent counterpart to checkMonthlyPayments: marks this month's existing unpaid
+ * Payments records as paid when a matching HCB payment has arrived. It never creates records,
+ * sends DMs, or escalates late/demotion steps — those stay on the weekly billing cycle.
+ * @param dryRun - Log what would be recorded instead of writing to Airtable.
+ * @returns the labels of the payees whose payment was just recorded.
+ */
+export async function recordDetectedPayments(dryRun = false): Promise<string[]> {
+    const userRecords = await getRecords(CLAUDE_USERS_TABLE);
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
+    const orgRecords = await getRecords(ORGS_TABLE);
+    const payees = orgRecords
+        .map((r) => parsePayee(r, usersById))
+        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id) && p.claudeUserIds.length > 0);
+
+    const month = currentMonthLabel();
+
+    // Only payees with an unpaid, not-yet-demoted record need an HCB lookup; skip the fetch otherwise.
+    const unpaid: { payee: Payee; payment: PaymentRecord }[] = [];
+    for (const payee of payees) {
+        const payment = await findPaymentForMonth(payee, month);
+        if (payment && !payment.paid && !payment.demoted) unpaid.push({ payee, payment });
+    }
+    if (unpaid.length === 0) return [];
+
+    const since = paymentLookbackStart();
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+
+    const recorded: string[] = [];
+    for (const { payee, payment } of unpaid) {
+        try {
+            const detected = await detectPayment(payee, month, donations, transactions, payment.paymentCode);
+            if (!detected) continue;
+
+            if (dryRun) {
+                console.log(`[billing] DRY RUN — would mark payment ${detected.id} detected for ${payee.label} (${month})`);
+            } else {
+                await updateRecords(PAYMENTS_TABLE, [
+                    { id: payment.id, fields: { "date of payment": detected.date, txn: detected.id } },
+                ]);
+                console.log(`[billing] ${payee.label}: detected payment ${detected.id} for ${month}`);
+            }
+            recorded.push(payee.label);
+        } catch (err) {
+            console.error(`[billing] failed to check payment for ${payee.label}:`, err);
+        }
+    }
+    return recorded;
+}
+
+export interface ClaudeStats {
+    month: string;
+    /** People with a Claude seat in a billed group, and how many of them are covered by a paid group. */
+    seatsTotal: number;
+    seatsPaid: number;
+    premiumSeats: number;
+    standardSeats: number;
+    groupsTotal: number;
+    groupsPaid: number;
+    /** What every seat costs this month vs what has been paid so far (USD). */
+    expectedUsd: number;
+    collectedUsd: number;
+    /** Unpaid groups by how far billing has escalated. */
+    unpaidNotFlagged: number;
+    unpaidLateOne: number;
+    unpaidLateTwo: number;
+    deactivated: number;
+    pendingInvites: number;
+    /** HCB figures; undefined when HCB couldn't be reached (the rest of the stats still render). */
+    hcbBalanceUsd: number | undefined;
+    anthropicChargedUsd: number | undefined;
+    generatedAt: Date;
+}
+
+const STATS_CACHE_MS = 60 * 1000;
+let cachedStats: { stats: ClaudeStats; expiresAt: number } | undefined;
+
+/**
+ * Aggregate, anonymous stats for this month — safe to show to anyone (no emails, names or
+ * per-group details leave this function). Read-only: never writes to Airtable or DMs anyone.
+ * Cached briefly because it's served to every viewer who opens the stats page.
+ */
+export async function getClaudeStats(): Promise<ClaudeStats> {
+    if (cachedStats && cachedStats.expiresAt > Date.now()) return cachedStats.stats;
+
+    const month = currentMonthLabel();
+    const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+
+    const [userRecords, orgRecords, paymentRecords, hcbBalanceUsd, anthropicChargedUsd] = await Promise.all([
+        getRecords(CLAUDE_USERS_TABLE),
+        getRecords(ORGS_TABLE),
+        getRecords(PAYMENTS_TABLE, { filterByFormula: `{Month} = "${month}"` }),
+        getHqBalanceCents().then((cents) => cents / 100, () => undefined),
+        getHqTransactions(monthStart).then(
+            (txs) => txs.filter(isAnthropicCharge).reduce((total, tx) => total - tx.amount_cents, 0) / 100,
+            () => undefined
+        ),
+    ]);
+
+    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
+    const payees = orgRecords
+        .map((r) => parsePayee(r, usersById))
+        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id) && p.claudeUserIds.length > 0);
+
+    // This month's group bill per payee. Invite-seat rows share the month but aren't monthly bills.
+    const monthlyByPayee = new Map<string, PaymentRecord>();
+    let pendingInvites = 0;
+    for (const record of paymentRecords) {
+        if (isInviteCode(record.fields[PAYMENT_CODE_FIELD])) {
+            if (!record.fields["date of payment"]) pendingInvites++;
+            continue;
+        }
+        const payeeId = ((record.fields["payee"] as string[] | undefined) ?? [])[0];
+        if (payeeId) monthlyByPayee.set(payeeId, parsePaymentRecord(record));
+    }
+
+    const stats: ClaudeStats = {
+        month,
+        seatsTotal: 0,
+        seatsPaid: 0,
+        premiumSeats: 0,
+        standardSeats: 0,
+        groupsTotal: payees.length,
+        groupsPaid: 0,
+        expectedUsd: 0,
+        collectedUsd: 0,
+        unpaidNotFlagged: 0,
+        unpaidLateOne: 0,
+        unpaidLateTwo: 0,
+        deactivated: 0,
+        pendingInvites,
+        hcbBalanceUsd,
+        anthropicChargedUsd,
+        generatedAt: new Date(),
+    };
+
+    for (const payee of payees) {
+        const seatCount = payee.claudeUserIds.length;
+        const premiumCount = payee.claudeUserIds.filter((id) => (usersById.get(id)?.monthlyUsd ?? SEAT_PRICE_USD) === PREMIUM_SEAT_PRICE_USD).length;
+        stats.seatsTotal += seatCount;
+        stats.premiumSeats += premiumCount;
+        stats.standardSeats += seatCount - premiumCount;
+        stats.expectedUsd += payee.amountDueMonthly;
+
+        const payment = monthlyByPayee.get(payee.id);
+        if (payment?.paid) {
+            stats.groupsPaid++;
+            stats.seatsPaid += seatCount;
+            stats.collectedUsd += payee.amountDueMonthly;
+        } else if (payment?.demoted) stats.deactivated++;
+        else if (payment?.lateTwo) stats.unpaidLateTwo++;
+        else if (payment?.lateOne) stats.unpaidLateOne++;
+        else stats.unpaidNotFlagged++;
+    }
+
+    cachedStats = { stats, expiresAt: Date.now() + STATS_CACHE_MS };
+    return stats;
 }
 
 export interface PayeeStatus {
