@@ -28,15 +28,15 @@ function section(text: string): KnownBlock {
 
 /**
  * Builds the public Claude stats page. Only aggregate numbers — no emails, names or
- * per-group details — because anyone in the workspace can open it.
+ * per-person details — because anyone in the workspace can open it.
  */
 export function buildStatsBlocks(stats: ClaudeStats): KnownBlock[] {
-    const unpaidGroups = stats.groupsTotal - stats.groupsPaid;
+    const unpaidPeople = stats.seatsTotal - stats.seatsPaid;
     const late = stats.unpaidLateOne + stats.unpaidLateTwo;
 
     return [
         { type: "header", text: { type: "plain_text", text: `📊 Claude funding — ${stats.month}` } },
-        section(`*Who has paid*\n*${stats.seatsPaid}* of *${stats.seatsTotal}* people on Claude have paid\n\`${buildProgressBar(stats.seatsPaid, stats.seatsTotal)}\`\n_${stats.groupsPaid} of ${stats.groupsTotal} groups paid_`),
+        section(`*Who has paid*\n*${stats.seatsPaid}* of *${stats.seatsTotal}* people on Claude have paid\n\`${buildProgressBar(stats.seatsPaid, stats.seatsTotal)}\``),
         { type: "divider" },
         section(`*HCB vs what we need*\n${describeHcbFunding(stats)}`),
         section(`*Collected this month*\n*${formatUsd(stats.collectedUsd)}* of *${formatUsd(stats.expectedUsd)}*\n\`${buildProgressBar(stats.collectedUsd, stats.expectedUsd)}\``),
@@ -45,8 +45,9 @@ export function buildStatsBlocks(stats: ClaudeStats): KnownBlock[] {
             [
                 "*More numbers*",
                 `• Seats: ${stats.standardSeats} standard, ${stats.premiumSeats} premium ⭐`,
-                `• Groups still unpaid: ${unpaidGroups} (${stats.unpaidNotFlagged} not flagged yet, ${late} with late notices, ${stats.deactivated} deactivated)`,
+                `• Still unpaid: ${unpaidPeople} (${stats.unpaidNotFlagged} not flagged yet, ${late} with late notices)`,
                 `• Invites waiting on payment: ${stats.pendingInvites}`,
+                `• Deactivated (not counted anywhere above): ${stats.deactivatedPeople}`,
                 `• Anthropic charged so far this month: ${stats.anthropicChargedUsd === undefined ? "_unavailable_" : formatUsd(stats.anthropicChargedUsd)}`,
             ].join("\n")
         ),

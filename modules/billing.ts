@@ -2,39 +2,40 @@ import { getRecords, getRecord, createRecords, updateRecords } from "./airtable"
 import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
-import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS, LATE_TWO_AFTER_DAYS, DEACTIVATE_AFTER_DAYS } from "./config";
-import { getHqBalanceCents, getHqDonationLink, getHqDonations, getHqTransactions, isAnthropicCharge } from "./hcb";
+import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS, DEACTIVATE_AFTER_DAYS } from "./config";
+import { getHqBalanceCents, getHqDonationLink, getHqDonations, getHqPaymentTransactions, getHqTransactions, getTransferText, isAnthropicCharge } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
 const PAYMENTS_TABLE = process.env.AIRTABLE_PAYMENTS_TABLE ?? "Payments";
-const RECURRING_PAY_ID_FIELD = "recurring_pay_id";
 const PAYMENT_CODE_FIELD = "payment-id-confirmation";
 // Tags the donor "name" field for human legibility when scanning the HCB ledger — no
-// longer load-bearing for matching (see messageMatchesPayee), which uses the PAY-/REC-
-// codes embedded in the donation "message" field instead.
+// longer load-bearing for matching (see messageMatchesPayee), which uses the PAY- code
+// embedded in the donation "message" field instead.
 const DONATION_TAG = "[hq-claude-donation]";
 
-// Orgs billing ignores entirely (no payment records, DMs, late notices or deactivation).
-// HQ and Clubs used to be listed here as internal orgs, but they're billed like everyone else now.
+// Paying orgs billing ignores entirely: a Claude User whose only orgs are listed here gets no
+// payment records, DMs, late notices or deactivation. Billing is per person, so an org matters
+// only for this skip list — everyone else is billed (and DMed) individually.
 const SKIPPED_PAYEE_IDS = new Set([
     "reckH1GVrF8KIVLAR", // Nobody (not using claude)
 ]);
 
-// A "payee" is a Claude Paying Org — one or more Claude Users share the same monthly bill,
-// and only the org's designated lead payee gets billing DMs, never the other members.
+// A "payee" is one Claude User billed for their own seat: their own monthly amount, their own
+// PAY- code and their own late/deactivation steps. Paying orgs no longer group the bill.
 interface Payee {
+    /** The Claude User's record ID. */
     id: string;
+    /** The user's email; used in HCB payment messages and logs. */
     label: string;
+    /** The user's own Slack ID, the only person billing DMs for this payee. */
     payingSlackId: string | undefined;
     claudeUserIds: string[];
     claudeUserEmails: string[];
     amountDueMonthly: number;
     paymentIds: string[];
-    hcbOrgSource: string | undefined;
-    recurringPayId: string | undefined;
 }
 
 interface PaymentRecord {
@@ -73,6 +74,8 @@ function cleanLabel(label: string): string {
 interface SeatUser {
     email: string;
     monthlyUsd: number;
+    /** Claude access was removed (see deactivate); the seat no longer exists, so it isn't counted in stats. */
+    deactivated: boolean;
 }
 
 // Premium is read only from the "premium" checkbox on the Claude Users table. The group's own
@@ -81,31 +84,43 @@ function toSeatUser(record: Airtable.Record<Airtable.FieldSet>): SeatUser {
     return {
         email: record.fields["Email"] as string,
         monthlyUsd: record.fields["premium"] ? PREMIUM_SEAT_PRICE_USD : SEAT_PRICE_USD,
+        deactivated: Boolean(record.fields["account deactivated"]),
     };
 }
 
-/** Sum of every member's own rate; a member missing from the lookup counts as a standard seat. */
-function sumSeatPrices(userIds: string[], usersById: Map<string, SeatUser>): number {
-    return userIds.reduce((total, id) => total + (usersById.get(id)?.monthlyUsd ?? SEAT_PRICE_USD), 0);
-}
-
-function parsePayee(record: Airtable.Record<Airtable.FieldSet>, usersById: Map<string, SeatUser>): Payee {
-    const claudeUserIds = (record.fields["Claude Users"] as string[]) ?? [];
+/** Builds the payee for one Claude User: their own seat price, Slack ID and Payments links. */
+function parseUserPayee(record: Airtable.Record<Airtable.FieldSet>): Payee {
+    const seat = toSeatUser(record);
     return {
         id: record.id,
-        label: cleanLabel((record.fields["Paid From"] as string | undefined) ?? record.id),
-        payingSlackId: record.fields["paying slack ID"] as string | undefined,
-        claudeUserIds,
-        claudeUserEmails: claudeUserIds.map((id) => usersById.get(id)?.email ?? "unknown"),
-        amountDueMonthly: sumSeatPrices(claudeUserIds, usersById),
+        label: seat.email,
+        payingSlackId: record.fields["Slack ID"] as string | undefined,
+        claudeUserIds: [record.id],
+        claudeUserEmails: [seat.email],
+        amountDueMonthly: seat.monthlyUsd,
         paymentIds: (record.fields["Payments"] as string[]) ?? [],
-        hcbOrgSource: record.fields["HCB Org Source"] as string | undefined,
-        recurringPayId: record.fields[RECURRING_PAY_ID_FIELD] as string | undefined,
     };
+}
+
+/** A user is billed unless every paying org they belong to is skipped (or they have none yet, e.g. a pending invite). */
+function isBillableUser(record: Airtable.Record<Airtable.FieldSet>): boolean {
+    const orgIds = (record.fields["Claude Paying Orgs"] as string[] | undefined) ?? [];
+    return orgIds.some((orgId) => !SKIPPED_PAYEE_IDS.has(orgId));
+}
+
+/**
+ * One payee per billable Claude User. Deactivated users have no seat left to bill, so they're
+ * left out — except the one named by onlyEmail, so a scoped test run can still target them.
+ */
+function loadBillablePayees(userRecords: Airtable.Record<Airtable.FieldSet>[], onlyEmail?: string): Payee[] {
+    return userRecords
+        .filter(isBillableUser)
+        .filter((record) => !record.fields["account deactivated"] || record.fields["Email"] === onlyEmail)
+        .map(parseUserPayee);
 }
 
 function describePayee(payee: Payee): string {
-    return `$${payee.amountDueMonthly}/mo for ${payee.claudeUserEmails.join(", ")}`;
+    return `$${payee.amountDueMonthly}/mo for ${payee.label}`;
 }
 
 function parsePaymentRecord(record: Airtable.Record<Airtable.FieldSet>): PaymentRecord {
@@ -136,28 +151,14 @@ function paymentLookbackStart(): Date {
     return new Date(startOfMonth.getTime() - 2 * 24 * 60 * 60 * 1000);
 }
 
-// Falls back to the group's first Claude User when no lead payee is explicitly set,
-// so a payee always resolves to exactly one recipient — never the whole group.
-async function resolveSlackId(payee: Payee): Promise<string | undefined> {
-    if (payee.payingSlackId) return payee.payingSlackId;
-
-    const firstUserId = payee.claudeUserIds[0];
-    if (!firstUserId) return undefined;
-
-    const record = await getRecord(CLAUDE_USERS_TABLE, firstUserId);
-    return record.fields["Slack ID"] as string | undefined;
+// Embeds the PAY-<code> marker in the donation message so messageMatchesPayee can find this
+// donation later — it identifies this person's Payments record for the month.
+function paymentCodesList(paymentCode: string | undefined): string {
+    return paymentCode ? `PAY-${paymentCode}` : "";
 }
 
-// Embeds PAY-<code>/REC-<code> markers in the donation message so messageMatchesPayee can
-// find this donation later — PAY identifies this specific month's Payments record,
-// REC identifies the payee itself (recurring_pay_id), stable across months.
-function paymentCodesList(payee: Payee, paymentCode: string | undefined): string {
-    const codes = [paymentCode && `PAY-${paymentCode}`, payee.recurringPayId && `REC-${payee.recurringPayId}`].filter(Boolean);
-    return codes.join(", ");
-}
-
-function paymentCodesLabel(payee: Payee, paymentCode: string | undefined): string {
-    const codes = paymentCodesList(payee, paymentCode);
+function paymentCodesLabel(paymentCode: string | undefined): string {
+    const codes = paymentCodesList(paymentCode);
     return codes ? ` (${codes})` : "";
 }
 
@@ -166,7 +167,7 @@ async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: str
     const url = new URL(baseLink);
     const localPart = leadPayeeEmail.split("@")[0];
 
-    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}${paymentCodesLabel(payee, paymentCode)}`);
+    url.searchParams.set("message", `Claude payment for ${payee.label} — ${month}${paymentCodesLabel(paymentCode)}`);
     url.searchParams.set("goods", "true");
     url.searchParams.set("amount", String(Math.round(payee.amountDueMonthly * 100)));
     url.searchParams.set("email", leadPayeeEmail);
@@ -177,15 +178,15 @@ async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: str
 function buildDisbursementUrl(payee: Payee, month: string, paymentCode: string | undefined): string {
     const amountCents = Math.round(payee.amountDueMonthly * 100);
     const url = new URL("https://hcb.hackclub.com/disbursements/new");
-    // Without a known source org the payer just picks one on HCB's form.
-    if (payee.hcbOrgSource) url.searchParams.set("source_event_id", payee.hcbOrgSource);
+    // The payer picks the source org themselves on HCB's form.
     url.searchParams.set("amount", String(amountCents));
-    // The message is just the same PAY-/REC- codes the donation link embeds (nothing else, to keep
+    // The message is just the same PAY- code the donation link embeds (nothing else, to keep
     // it short) — findTransferMatch requires this code to actually count a transfer as payment.
-    url.searchParams.set("message", paymentCodesList(payee, paymentCode));
+    url.searchParams.set("message", paymentCodesList(paymentCode));
     return url.toString();
 }
 
+/** DMs the payee (one Claude User) about their own bill. */
 async function notify(
     payee: Payee,
     month: string,
@@ -194,14 +195,13 @@ async function notify(
     skipSlack = false
 ): Promise<void> {
     if (!payee.payingSlackId) {
-        console.warn(`[billing] ${payee.label}: no lead payee Slack ID on file, skipping DM`);
+        console.warn(`[billing] ${payee.label}: no Slack ID on file, skipping DM`);
         return;
     }
-    const leadPayeeEmail = payee.claudeUserEmails[0] ?? "unknown@hackclub.com";
-    const donationLink = await buildDonationUrl(payee, leadPayeeEmail, month, paymentCode);
+    const donationLink = await buildDonationUrl(payee, payee.label, month, paymentCode);
     const disbursementLink = buildDisbursementUrl(payee, month, paymentCode);
     const disbursementLine = `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>`;
-    const message = `${headline}\n\n*Amount owed:* ${describePayee(payee)}\n<${donationLink}|Donate here>${disbursementLine}`;
+    const message = `${headline}\n\n*Amount owed:* ${describePayee(payee)}\n<${donationLink}|Donate here>${disbursementLine}\n\n*if someone else pays for you forward this message to them*`;
 
     if (skipSlack) {
         console.log(`[billing] DRY RUN — would DM ${payee.payingSlackId} (${payee.label}):\n${message}`);
@@ -210,11 +210,19 @@ async function notify(
     await sendSlackDm(payee.payingSlackId, message);
 }
 
+/**
+ * This person's bill for the month. Their own record (they are its only person) always wins.
+ * An older record shared by a whole group only counts once it's paid, so someone covered by a
+ * group payment made before billing went per-person isn't chased again.
+ */
 async function findPaymentForMonth(payee: Payee, month: string): Promise<PaymentRecord | undefined> {
     const records = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
-    // Invite-seat payments also carry a Month but aren't the group's monthly bill.
-    const match = records.find((r) => r.fields["Month"] === month && !isInviteCode(r.fields[PAYMENT_CODE_FIELD]));
-    return match ? parsePaymentRecord(match) : undefined;
+    // Invite-seat payments also carry a Month but aren't the monthly bill.
+    const monthly = records.filter((r) => r.fields["Month"] === month && !isInviteCode(r.fields[PAYMENT_CODE_FIELD]));
+
+    const own = monthly.find((r) => ((r.fields["person"] as string[] | undefined) ?? []).length === 1);
+    if (own) return parsePaymentRecord(own);
+    return monthly.map(parsePaymentRecord).find((payment) => payment.paid);
 }
 
 function isSameMonth(dateStr: string, month: string): boolean {
@@ -223,18 +231,15 @@ function isSameMonth(dateStr: string, month: string): boolean {
 }
 
 // Donors can type anything into HCB's freeform donor "name" field, so matching on it was
-// a fuzzy substring guess. Instead we embed structured PAY-<code>/REC-<code> markers into
-// the donation "message" field ourselves (see buildDonationUrl) and match on those: PAY is
-// this month's specific Payments record code (only exists once that record's been created —
-// see createPaymentRecord), REC is the payee's own stable recurring_pay_id (always available).
-function messageMatchesPayee(message: string, payee: Payee, paymentCode: string | undefined): boolean {
-    if (paymentCode && message.includes(`PAY-${paymentCode}`)) return true;
-    if (payee.recurringPayId && message.includes(`REC-${payee.recurringPayId}`)) return true;
-    return false;
+// a fuzzy substring guess. Instead we embed a structured PAY-<code> marker into the donation
+// "message" field ourselves (see buildDonationUrl) and match on that: it's this month's
+// Payments record code (only exists once that record's been created — see createPaymentRecord).
+function messageMatchesPayee(message: string, paymentCode: string | undefined): boolean {
+    return Boolean(paymentCode) && message.includes(`PAY-${paymentCode}`);
 }
 
 // Matches a donation made via the hq-claude-clearinghouse donation page: the amount must
-// match exactly, in the right month, with the payee's own PAY-/REC- code embedded in the
+// match exactly, in the right month, with the payee's own PAY- code embedded in the
 // donation message — no leniency, a donation that doesn't carry the code never counts.
 function findDonationMatch(
     payee: Payee,
@@ -244,13 +249,13 @@ function findDonationMatch(
 ): HcbDonation | undefined {
     const expectedCents = Math.round(payee.amountDueMonthly * 100);
     return donations.find(
-        (d) => d.amount_cents === expectedCents && isSameMonth(d.date, month) && messageMatchesPayee(d.message, payee, paymentCode)
+        (d) => d.amount_cents === expectedCents && isSameMonth(d.date, month) && messageMatchesPayee(d.message, paymentCode)
     );
 }
 
 // Matches an incoming disbursement transfer (the source org may or may not be known —
 // see buildDisbursementUrl): same rule as donations — amount + month + the payee's own
-// PAY-/REC- code embedded in the transfer memo is required, not just an amount coincidence.
+// PAY- code embedded in the transfer memo is required, not just an amount coincidence.
 function findTransferMatch(
     payee: Payee,
     month: string,
@@ -263,7 +268,7 @@ function findTransferMatch(
             t.type === "transfer" &&
             t.amount_cents === expectedCents &&
             isSameMonth(t.date, month) &&
-            messageMatchesPayee(`${t.memo} ${t.reason ?? ""}`, payee, paymentCode)
+            messageMatchesPayee(getTransferText(t), paymentCode)
     );
 }
 
@@ -328,11 +333,9 @@ async function adoptExistingPaymentRecord(
     skipSlack: boolean
 ): Promise<void> {
     const paymentCode = record.fields[PAYMENT_CODE_FIELD] as string;
-    const existingPayeeIds = (record.fields["payee"] as string[]) ?? [];
     const existingPersonIds = (record.fields["person"] as string[]) ?? [];
     const fields: Airtable.FieldSet = {
         Month: month,
-        payee: [...new Set([...existingPayeeIds, payee.id])],
         person: [...new Set([...existingPersonIds, ...payee.claudeUserIds])],
         "date of payment": detected.date,
         txn: detected.id,
@@ -361,7 +364,6 @@ async function createPaymentRecord(
     const paymentCode = generatePaymentCode(existingPaymentCodes);
     const fields: Airtable.FieldSet = {
         Month: month,
-        payee: [payee.id],
         person: payee.claudeUserIds,
         [PAYMENT_CODE_FIELD]: paymentCode,
     };
@@ -388,7 +390,7 @@ async function createPaymentRecord(
     await notify(
         payee,
         month,
-        `Hey! We just started tracking your Claude payment for *${month}* — no payment is on file yet, so make sure you're paid up to keep Claude access for your group.`,
+        `Hey! We just started tracking your Claude payment for *${month}* — no payment is on file yet, so make sure you're paid up to keep your Claude access.`,
         paymentCode,
         skipSlack
     );
@@ -429,7 +431,7 @@ async function escalateLate(
         await notify(
             payee,
             month,
-            `Second late notice: your Claude payment for *${month}* is still missing. One more missed check-in and Claude access for your group will be deactivated.`,
+            `Second late notice: your Claude payment for *${month}* is still missing. One more missed check-in and your Claude access will be deactivated.`,
             payment.paymentCode,
             skipSlack
         );
@@ -484,7 +486,7 @@ async function deactivate(
     await notify(
         payee,
         month,
-        `Claude access for your group has been deactivated due to a missing payment for *${month}*. Contact neon to restore access once you're paid up.`,
+        `Your Claude access has been deactivated due to a missing payment for *${month}*. Contact neon to restore access once you're paid up.`,
         payment.paymentCode,
         skipSlack
     );
@@ -501,7 +503,7 @@ async function processPayee(
 ): Promise<PayeeOutcome | undefined> {
     if (rawPayee.claudeUserIds.length === 0) return undefined;
 
-    const payee: Payee = { ...rawPayee, payingSlackId: await resolveSlackId(rawPayee) };
+    const payee: Payee = rawPayee;
 
     let payment = await findPaymentForMonth(payee, month);
 
@@ -545,12 +547,13 @@ async function processPayee(
 
     if (payment.demoted) return { payee, updated: false, paid: false };
 
-    // One escalation step per run at most, and only once the record is old enough for that step.
-    // Gating on the record's age (not just on which flags are set) is what guarantees "Late One"
-    // can never land an hour after a record was created, whatever triggers the run.
+    // One escalation step per run at most. "Late One" and deactivation wait until the record is old
+    // enough; gating on age is what guarantees "Late One" can never land an hour after a record was
+    // created, whatever triggers the run. "Late two" has no age gate: being already Late One is enough,
+    // so it lands on the very next run.
     const ageDays = (Date.now() - payment.createdAt.getTime()) / 86_400_000;
     const bothLateSent = payment.lateOne && payment.lateTwo;
-    const requiredAgeDays = !payment.lateOne ? LATE_ONE_AFTER_DAYS : !payment.lateTwo ? LATE_TWO_AFTER_DAYS : DEACTIVATE_AFTER_DAYS;
+    const requiredAgeDays = !payment.lateOne ? LATE_ONE_AFTER_DAYS : !payment.lateTwo ? 0 : DEACTIVATE_AFTER_DAYS;
 
     if (ageDays < requiredAgeDays) {
         console.log(
@@ -620,11 +623,9 @@ function monthSortKey(month: string): number {
 
 /**
  * Looks up the Claude payment history for whoever's Slack ID this is — used by the
- * Slack app's Home tab so a user can see their own group's pay status without anyone
- * having to look it up in Airtable. Returns undefined if this Slack ID isn't linked to
- * a Claude User record, or that user isn't tied to any paying org. A person can be
- * linked to more than one paying org (e.g. as a member of several groups), so this
- * returns one entry per linked org rather than assuming just the first.
+ * Slack app's Home tab so a user can see their own pay status without anyone having to look it
+ * up in Airtable. Returns undefined if this Slack ID isn't linked to a Claude User record, or
+ * that user isn't billed (no paying org yet, or only a skipped one).
  */
 export async function getPaymentHistoryForSlackUser(slackId: string): Promise<PaymentHistory[] | undefined> {
     const userRecords = await getRecords(CLAUDE_USERS_TABLE, {
@@ -640,30 +641,19 @@ export async function getPaymentHistoryForSlackUser(slackId: string): Promise<Pa
         console.warn(`[billing] Slack ID ${slackId} matches ${userRecords.length} Claude User records (${emails}) — Airtable data needs fixing.`);
     }
     const userRecord = userRecords[0];
-    if (!userRecord) return undefined;
+    if (!userRecord || !isBillableUser(userRecord)) return undefined;
 
-    const orgIds = (userRecord.fields["Claude Paying Orgs"] as string[]) ?? [];
-    if (orgIds.length === 0) return undefined;
+    const payee = parseUserPayee(userRecord);
+    const paymentRecords = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
+    // Invite-seat payments (see invites.ts) aren't monthly bills. A record shared by a whole
+    // group (from before billing went per-person) only shows once paid, same as findPaymentForMonth.
+    const entries = paymentRecords
+        .filter((record) => record.fields["Month"] && !isInviteCode(record.fields[PAYMENT_CODE_FIELD]))
+        .filter((record) => ((record.fields["person"] as string[] | undefined) ?? []).length === 1 || record.fields["date of payment"])
+        .map(parsePaymentRecord)
+        .sort((a, b) => monthSortKey(b.month) - monthSortKey(a.month));
 
-    // Load every user (not just this one) so the group's total counts each member's own rate.
-    const allUsers = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
-    const usersById = new Map(allUsers.map((r) => [r.id, toSeatUser(r)]));
-
-    return Promise.all(
-        orgIds.map(async (orgId) => {
-            const orgRecord = await getRecord(ORGS_TABLE, orgId);
-            const payee = parsePayee(orgRecord, usersById);
-
-            const paymentRecords = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
-            // Invite-seat payments (see invites.ts) aren't monthly bills.
-            const entries = paymentRecords
-                .filter((record) => record.fields["Month"] && !isInviteCode(record.fields[PAYMENT_CODE_FIELD]))
-                .map(parsePaymentRecord)
-                .sort((a, b) => monthSortKey(b.month) - monthSortKey(a.month));
-
-            return { payeeLabel: payee.label, amountDueMonthly: payee.amountDueMonthly, entries };
-        })
-    );
+    return [{ payeeLabel: payee.label, amountDueMonthly: payee.amountDueMonthly, entries }];
 }
 
 export async function checkMonthlyPayments(
@@ -674,29 +664,22 @@ export async function checkMonthlyPayments(
     // The caller decides *when* billing runs (see index.ts / billingSchedule.ts); this just does
     // the work. Scoping to a single email is index.ts's TEST_MODE plumbed through as TEST_EMAIL.
     // Payment matching (see findDonationMatch/findTransferMatch) always requires the exact amount
-    // plus the payee's own PAY-/REC- code, scoped or not.
+    // plus the payee's own PAY- code, scoped or not.
     const modeLabel = dryRun ? " (DRY RUN)" : skipSlack ? " (Slack DMs suppressed)" : "";
     console.log(`[billing] Running monthly payment check${modeLabel}`);
     const userRecords = await getRecords(CLAUDE_USERS_TABLE);
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-
-    const orgRecords = await getRecords(ORGS_TABLE);
-    let payees = orgRecords
-        .map((r) => parsePayee(r, usersById))
-        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id));
+    let payees = loadBillablePayees(userRecords, onlyEmail);
 
     if (onlyEmail) {
-        const matchingUser = userRecords.find((r) => r.fields["Email"] === onlyEmail);
-        const orgIds = new Set((matchingUser?.fields["Claude Paying Orgs"] as string[]) ?? []);
-        payees = payees.filter((p) => orgIds.has(p.id));
-        console.log(`[billing] TEST MODE — restricting to ${onlyEmail}'s payee (${payees.length} match)`);
+        payees = payees.filter((p) => p.label === onlyEmail);
+        console.log(`[billing] TEST MODE — restricting to ${onlyEmail} (${payees.length} match)`);
     }
 
     const month = currentMonthLabel();
     const since = paymentLookbackStart();
     const [donations, transactions, existingPaymentCodes] = await Promise.all([
         getHqDonations(since),
-        getHqTransactions(since),
+        getHqPaymentTransactions(since),
         fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
     ]);
     const outcomes = (
@@ -724,12 +707,7 @@ export async function checkMonthlyPayments(
  * @returns the labels of the payees whose payment was just recorded.
  */
 export async function recordDetectedPayments(dryRun = false): Promise<string[]> {
-    const userRecords = await getRecords(CLAUDE_USERS_TABLE);
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-    const orgRecords = await getRecords(ORGS_TABLE);
-    const payees = orgRecords
-        .map((r) => parsePayee(r, usersById))
-        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id) && p.claudeUserIds.length > 0);
+    const payees = loadBillablePayees(await getRecords(CLAUDE_USERS_TABLE));
 
     const month = currentMonthLabel();
 
@@ -742,47 +720,104 @@ export async function recordDetectedPayments(dryRun = false): Promise<string[]> 
     if (unpaid.length === 0) return [];
 
     const since = paymentLookbackStart();
-    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqPaymentTransactions(since)]);
 
     const recorded: string[] = [];
-    for (const { payee, payment } of unpaid) {
+    const stillUnpaid: typeof unpaid = [];
+    for (const entry of unpaid) {
+        const { payee, payment } = entry;
         try {
             const detected = await detectPayment(payee, month, donations, transactions, payment.paymentCode);
-            if (!detected) continue;
-
-            if (dryRun) {
-                console.log(`[billing] DRY RUN — would mark payment ${detected.id} detected for ${payee.label} (${month})`);
-            } else {
-                await updateRecords(PAYMENTS_TABLE, [
-                    { id: payment.id, fields: { "date of payment": detected.date, txn: detected.id } },
-                ]);
-                console.log(`[billing] ${payee.label}: detected payment ${detected.id} for ${month}`);
+            if (!detected) {
+                stillUnpaid.push(entry);
+                continue;
             }
+
+            await recordDetectedPayment(payee, payment, detected, month, dryRun);
             recorded.push(payee.label);
         } catch (err) {
             console.error(`[billing] failed to check payment for ${payee.label}:`, err);
         }
     }
+
+    // Whoever is left may have been covered by one transfer paying for several people at once.
+    for (const { transfer, members } of findBulkTransferMatches(stillUnpaid, month, transactions)) {
+        const detected = { id: transfer.id, date: toDateOnly(transfer.date) };
+        for (const { payee, payment } of members) {
+            try {
+                await recordDetectedPayment(payee, payment, detected, month, dryRun);
+                recorded.push(payee.label);
+            } catch (err) {
+                console.error(`[billing] failed to record bulk payment for ${payee.label}:`, err);
+            }
+        }
+    }
     return recorded;
+}
+
+/** Writes a detected payment's date and txn onto the payee's Payments record (or logs it on a dry run). */
+async function recordDetectedPayment(
+    payee: Payee,
+    payment: PaymentRecord,
+    detected: { id: string; date: string },
+    month: string,
+    dryRun: boolean
+): Promise<void> {
+    if (dryRun) {
+        console.log(`[billing] DRY RUN — would mark payment ${detected.id} detected for ${payee.label} (${month})`);
+        return;
+    }
+    await updateRecords(PAYMENTS_TABLE, [{ id: payment.id, fields: { "date of payment": detected.date, txn: detected.id } }]);
+    console.log(`[billing] ${payee.label}: detected payment ${detected.id} for ${month}`);
+}
+
+// One transfer can pay for several people at once: its memo/reason/comments list many PAY- codes
+// and its amount is their combined bill. To count it we require 2+ unpaid payees' codes in the
+// text AND their amounts to add up to the transfer exactly — so a partial or wrong-sized
+// transfer never marks anyone paid. Codes for people who are already paid (or aren't billed
+// individually, like shared group records) are simply ignored.
+function findBulkTransferMatches(
+    unpaid: { payee: Payee; payment: PaymentRecord }[],
+    month: string,
+    transactions: HcbTransaction[]
+): { transfer: HcbTransaction; members: { payee: Payee; payment: PaymentRecord }[] }[] {
+    const matches: { transfer: HcbTransaction; members: { payee: Payee; payment: PaymentRecord }[] }[] = [];
+    const claimedPaymentIds = new Set<string>();
+
+    for (const transfer of transactions) {
+        if (transfer.type !== "transfer" || !isSameMonth(transfer.date, month)) continue;
+
+        const codesInText = new Set([...getTransferText(transfer).matchAll(/PAY-(\w+)/g)].map((match) => match[1]));
+        const members = unpaid.filter(
+            ({ payment }) => payment.paymentCode && codesInText.has(payment.paymentCode) && !claimedPaymentIds.has(payment.id)
+        );
+        if (members.length < 2) continue;
+
+        const totalCents = members.reduce((sum, { payee }) => sum + Math.round(payee.amountDueMonthly * 100), 0);
+        if (totalCents !== transfer.amount_cents) continue;
+
+        members.forEach(({ payment }) => claimedPaymentIds.add(payment.id));
+        matches.push({ transfer, members });
+    }
+    return matches;
 }
 
 export interface ClaudeStats {
     month: string;
-    /** People with a Claude seat in a billed group, and how many of them are covered by a paid group. */
+    /** People with an active Claude seat, and how many of them have paid. */
     seatsTotal: number;
     seatsPaid: number;
     premiumSeats: number;
     standardSeats: number;
-    groupsTotal: number;
-    groupsPaid: number;
     /** What every seat costs this month vs what has been paid so far (USD). */
     expectedUsd: number;
     collectedUsd: number;
-    /** Unpaid groups by how far billing has escalated. */
+    /** Unpaid people by how far billing has escalated. */
     unpaidNotFlagged: number;
     unpaidLateOne: number;
     unpaidLateTwo: number;
-    deactivated: number;
+    /** People whose Claude access was removed — left out of every seat and dollar figure above. */
+    deactivatedPeople: number;
     pendingInvites: number;
     /** HCB figures; undefined when HCB couldn't be reached (the rest of the stats still render). */
     hcbBalanceUsd: number | undefined;
@@ -795,7 +830,7 @@ let cachedStats: { stats: ClaudeStats; expiresAt: number } | undefined;
 
 /**
  * Aggregate, anonymous stats for this month — safe to show to anyone (no emails, names or
- * per-group details leave this function). Read-only: never writes to Airtable or DMs anyone.
+ * per-person details leave this function). Read-only: never writes to Airtable or DMs anyone.
  * Cached briefly because it's served to every viewer who opens the stats page.
  */
 export async function getClaudeStats(): Promise<ClaudeStats> {
@@ -804,9 +839,8 @@ export async function getClaudeStats(): Promise<ClaudeStats> {
     const month = currentMonthLabel();
     const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 
-    const [userRecords, orgRecords, paymentRecords, hcbBalanceUsd, anthropicChargedUsd] = await Promise.all([
+    const [userRecords, paymentRecords, hcbBalanceUsd, anthropicChargedUsd] = await Promise.all([
         getRecords(CLAUDE_USERS_TABLE),
-        getRecords(ORGS_TABLE),
         getRecords(PAYMENTS_TABLE, { filterByFormula: `{Month} = "${month}"` }),
         getHqBalanceCents().then((cents) => cents / 100, () => undefined),
         getHqTransactions(monthStart).then(
@@ -815,21 +849,21 @@ export async function getClaudeStats(): Promise<ClaudeStats> {
         ),
     ]);
 
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-    const payees = orgRecords
-        .map((r) => parsePayee(r, usersById))
-        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id) && p.claudeUserIds.length > 0);
-
-    // This month's group bill per payee. Invite-seat rows share the month but aren't monthly bills.
-    const monthlyByPayee = new Map<string, PaymentRecord>();
+    // This month's bill per person. Invite-seat rows share the month but aren't monthly bills.
+    // A person's own record wins; a record shared by a whole group (from before billing went
+    // per-person) only counts for its people once paid.
+    const monthlyByPerson = new Map<string, PaymentRecord>();
     let pendingInvites = 0;
     for (const record of paymentRecords) {
         if (isInviteCode(record.fields[PAYMENT_CODE_FIELD])) {
             if (!record.fields["date of payment"]) pendingInvites++;
             continue;
         }
-        const payeeId = ((record.fields["payee"] as string[] | undefined) ?? [])[0];
-        if (payeeId) monthlyByPayee.set(payeeId, parsePaymentRecord(record));
+        const people = (record.fields["person"] as string[] | undefined) ?? [];
+        const payment = parsePaymentRecord(record);
+        const [onlyPersonId] = people;
+        if (people.length === 1 && onlyPersonId) monthlyByPerson.set(onlyPersonId, payment);
+        else if (payment.paid) for (const personId of people) if (!monthlyByPerson.has(personId)) monthlyByPerson.set(personId, payment);
     }
 
     const stats: ClaudeStats = {
@@ -838,35 +872,35 @@ export async function getClaudeStats(): Promise<ClaudeStats> {
         seatsPaid: 0,
         premiumSeats: 0,
         standardSeats: 0,
-        groupsTotal: payees.length,
-        groupsPaid: 0,
         expectedUsd: 0,
         collectedUsd: 0,
         unpaidNotFlagged: 0,
         unpaidLateOne: 0,
         unpaidLateTwo: 0,
-        deactivated: 0,
+        deactivatedPeople: 0,
         pendingInvites,
         hcbBalanceUsd,
         anthropicChargedUsd,
         generatedAt: new Date(),
     };
 
-    for (const payee of payees) {
-        const seatCount = payee.claudeUserIds.length;
-        const premiumCount = payee.claudeUserIds.filter((id) => (usersById.get(id)?.monthlyUsd ?? SEAT_PRICE_USD) === PREMIUM_SEAT_PRICE_USD).length;
-        stats.seatsTotal += seatCount;
-        stats.premiumSeats += premiumCount;
-        stats.standardSeats += seatCount - premiumCount;
-        stats.expectedUsd += payee.amountDueMonthly;
+    for (const record of userRecords.filter(isBillableUser)) {
+        const seat = toSeatUser(record);
+        if (seat.deactivated) {
+            stats.deactivatedPeople++;
+            continue;
+        }
 
-        const payment = monthlyByPayee.get(payee.id);
+        stats.seatsTotal++;
+        stats.expectedUsd += seat.monthlyUsd;
+        if (seat.monthlyUsd === PREMIUM_SEAT_PRICE_USD) stats.premiumSeats++;
+        else stats.standardSeats++;
+
+        const payment = monthlyByPerson.get(record.id);
         if (payment?.paid) {
-            stats.groupsPaid++;
-            stats.seatsPaid += seatCount;
-            stats.collectedUsd += payee.amountDueMonthly;
-        } else if (payment?.demoted) stats.deactivated++;
-        else if (payment?.lateTwo) stats.unpaidLateTwo++;
+            stats.seatsPaid++;
+            stats.collectedUsd += seat.monthlyUsd;
+        } else if (payment?.lateTwo) stats.unpaidLateTwo++;
         else if (payment?.lateOne) stats.unpaidLateOne++;
         else stats.unpaidNotFlagged++;
     }
@@ -884,114 +918,99 @@ export interface PayeeStatus {
 }
 
 /**
- * Read-only payment status for every group a user belongs to: looks at this month's Payments
- * record and HCB, but never writes to Airtable, DMs anyone, or advances late/demotion steps
- * (unlike checkMonthlyPayments). Safe to call on demand from the Slack admin UI.
+ * Read-only payment status for one user: looks at this month's Payments record and HCB, but
+ * never writes to Airtable, DMs anyone, or advances late/demotion steps (unlike
+ * checkMonthlyPayments). Safe to call on demand from the Slack admin UI.
  * @param email - The user's email (case-insensitive).
- * @returns one status per group, or an empty array if the user isn't in any group yet.
+ * @returns a one-item list, or an empty array if the user isn't billed yet (no paying org).
  */
 export async function getPaymentStatusForEmail(email: string): Promise<PayeeStatus[]> {
     const wanted = email.trim().toLowerCase();
     const userRecords = await getRecords(CLAUDE_USERS_TABLE);
     const user = userRecords.find((r) => String(r.fields["Email"] ?? "").toLowerCase() === wanted);
-    const orgIds = new Set((user?.fields["Claude Paying Orgs"] as string[] | undefined) ?? []);
-    if (orgIds.size === 0) return [];
+    if (!user || !isBillableUser(user)) return [];
 
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-    const orgRecords = await getRecords(ORGS_TABLE);
-    const payees = orgRecords
-        .filter((r) => orgIds.has(r.id))
-        .map((r) => parsePayee(r, usersById))
-        .filter((p) => !SKIPPED_PAYEE_IDS.has(p.id));
-
+    const payee = parseUserPayee(user);
     const month = currentMonthLabel();
     const since = paymentLookbackStart();
-    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqPaymentTransactions(since)]);
 
-    return Promise.all(
-        payees.map(async (payee): Promise<PayeeStatus> => {
-            const payment = await findPaymentForMonth(payee, month);
-            const base = { label: payee.label, amountDueMonthly: payee.amountDueMonthly, month };
+    const payment = await findPaymentForMonth(payee, month);
+    const base = { label: payee.label, amountDueMonthly: payee.amountDueMonthly, month };
 
-            if (payment?.paid) {
-                return { ...base, summary: `✅ paid${payment.paymentDate ? ` on ${payment.paymentDate}` : ""}` };
-            }
+    if (payment?.paid) {
+        return [{ ...base, summary: `✅ paid${payment.paymentDate ? ` on ${payment.paymentDate}` : ""}` }];
+    }
 
-            const detected = await detectPayment(payee, month, donations, transactions, payment?.paymentCode);
-            if (detected) {
-                return { ...base, summary: `🟡 payment found on HCB (${detected.id}, ${detected.date}) but not recorded yet — the next billing check will record it` };
-            }
+    const detected = await detectPayment(payee, month, donations, transactions, payment?.paymentCode);
+    if (detected) {
+        return [{ ...base, summary: `🟡 payment found on HCB (${detected.id}, ${detected.date}) but not recorded yet — the next billing check will record it` }];
+    }
 
-            if (!payment) return { ...base, summary: "⚪ no payment record for this month yet, and nothing on HCB" };
-            if (payment.demoted) return { ...base, summary: "🚫 missing — access deactivated" };
-            if (payment.lateTwo) return { ...base, summary: "🔴 missing (second late notice sent)" };
-            if (payment.lateOne) return { ...base, summary: "🟠 missing (late notice sent)" };
-            return { ...base, summary: "⚪ missing, not yet flagged late" };
-        })
-    );
+    if (!payment) return [{ ...base, summary: "⚪ no payment record for this month yet, and nothing on HCB" }];
+    if (payment.demoted) return [{ ...base, summary: "🚫 missing — access deactivated" }];
+    if (payment.lateTwo) return [{ ...base, summary: "🔴 missing (second late notice sent)" }];
+    if (payment.lateOne) return [{ ...base, summary: "🟠 missing (late notice sent)" }];
+    return [{ ...base, summary: "⚪ missing, not yet flagged late" }];
 }
 
-export interface GroupPaymentInfo {
-    label: string;
+export interface UserPaymentInfo {
+    email: string;
     amountDueMonthly: number;
-    /** The code to quote to people: this month's PAY- code if a record exists, else the group's stable REC- code. */
+    /** The PAY- code of this month's record, to quote to the person. */
     displayCode: string;
     donationUrl: string;
     transferUrl: string;
-    /** Who billing DMs for this group (the "paying slack ID", else the first member). */
-    leadSlackId: string | undefined;
+}
+
+/** Loads one Claude User's payee, or throws a readable error if the record is missing. */
+async function loadPayeeForUser(userId: string): Promise<Payee> {
+    return parseUserPayee(await getRecord(CLAUDE_USERS_TABLE, userId));
 }
 
 /**
- * Everything needed to tell someone how to pay a group's current month — the same codes and
+ * Everything needed to tell one person how to pay their current month — the same code and
  * links billing's own DMs use, so a payment made through them is detected automatically.
- * Read-only: never creates a Payments record.
- * @throws if the group has neither a current PAY- code nor a recurring REC- code to quote.
+ * Read-only: never creates a Payments record (see ensureCurrentMonthPaymentRecord).
+ * @throws if the user has no Payments record for this month yet, so there's no PAY- code to quote.
  */
-export async function getGroupPaymentInfo(orgId: string): Promise<GroupPaymentInfo> {
-    const userRecords = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-    const payee = parsePayee(await getRecord(ORGS_TABLE, orgId), usersById);
-
+export async function getUserPaymentInfo(userId: string): Promise<UserPaymentInfo> {
+    const payee = await loadPayeeForUser(userId);
     const month = currentMonthLabel();
     const paymentCode = (await findPaymentForMonth(payee, month))?.paymentCode;
-    const displayCode = paymentCode ? `PAY-${paymentCode}` : payee.recurringPayId ? `REC-${payee.recurringPayId}` : undefined;
-    if (!displayCode) throw new Error(`${payee.label} has no PAY- or REC- payment code to quote.`);
+    if (!paymentCode) throw new Error(`${payee.label} has no ${month} PAY- code to quote yet.`);
 
-    const leadEmail = payee.claudeUserEmails[0] ?? "unknown@hackclub.com";
     return {
-        label: payee.label,
+        email: payee.label,
         amountDueMonthly: payee.amountDueMonthly,
-        displayCode,
-        donationUrl: await buildDonationUrl(payee, leadEmail, month, paymentCode),
+        displayCode: `PAY-${paymentCode}`,
+        donationUrl: await buildDonationUrl(payee, payee.label, month, paymentCode),
         transferUrl: buildDisbursementUrl(payee, month, paymentCode),
-        leadSlackId: await resolveSlackId(payee),
     };
 }
 
 /**
- * Makes sure a group has a Payments record for the current month, creating it the same way the
- * scheduled billing check would (month, group, members, fresh PAY- code). If the group's payment
- * is already on HCB, the new record is stamped paid instead of left open. Never sends a DM.
+ * Makes sure a Claude User has a Payments record for the current month, creating it the same
+ * way the scheduled billing check would (month, person, fresh PAY- code). If their payment is
+ * already on HCB, the new record is stamped paid instead of left open. Never sends a DM.
  * With dryRun, only reports what it would do.
- * @returns the PAY- code of the (new or existing) record, or undefined for a dry run that would create one.
+ * @returns the PAY- code of the (new or existing) record (undefined for a dry run that would create one),
+ * and whether this month is already paid — in which case there is nothing to ask the person for.
  */
 export async function ensureCurrentMonthPaymentRecord(
-    orgId: string,
+    userId: string,
     dryRun = false
-): Promise<{ created: boolean; paymentCode: string | undefined }> {
-    const userRecords = await getRecords(CLAUDE_USERS_TABLE, { fields: ["Email", "premium"] });
-    const usersById = new Map(userRecords.map((r) => [r.id, toSeatUser(r)]));
-    const payee = parsePayee(await getRecord(ORGS_TABLE, orgId), usersById);
+): Promise<{ created: boolean; paid: boolean; paymentCode: string | undefined }> {
+    const payee = await loadPayeeForUser(userId);
 
     const month = currentMonthLabel();
     const existing = await findPaymentForMonth(payee, month);
-    if (existing) return { created: false, paymentCode: existing.paymentCode };
-    if (dryRun) return { created: false, paymentCode: undefined };
+    if (existing) return { created: false, paid: existing.paid, paymentCode: existing.paymentCode };
+    if (dryRun) return { created: false, paid: false, paymentCode: undefined };
 
     const [donations, transactions, existingCodes] = await Promise.all([
         getHqDonations(paymentLookbackStart()),
-        getHqTransactions(paymentLookbackStart()),
+        getHqPaymentTransactions(paymentLookbackStart()),
         fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
     ]);
     const detected = await detectPayment(payee, month, donations, transactions, undefined);
@@ -999,7 +1018,6 @@ export async function ensureCurrentMonthPaymentRecord(
     const paymentCode = generatePaymentCode(existingCodes);
     const fields: Airtable.FieldSet = {
         Month: month,
-        payee: [payee.id],
         person: payee.claudeUserIds,
         [PAYMENT_CODE_FIELD]: paymentCode,
     };
@@ -1009,5 +1027,5 @@ export async function ensureCurrentMonthPaymentRecord(
     }
     await createRecords(PAYMENTS_TABLE, [fields]);
     console.log(`[billing] ${payee.label}: created ${month} payment record (${paymentCode})${detected ? `, already paid via ${detected.id}` : ""}`);
-    return { created: true, paymentCode };
+    return { created: true, paid: Boolean(detected), paymentCode };
 }

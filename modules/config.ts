@@ -15,7 +15,7 @@ export const ADMIN_SLACK_ID = "U07L45W79E1";
 export const DRY_RUN = process.env.DRY_RUN === "true";
 export const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 
-export const POLL_INTERVAL_MS = 5 * 60 * 1000;   // poll HCB every 5 min
+export const POLL_INTERVAL_MS = 60 * 1000;   // poll HCB every minute
 // The billing cycle itself runs once a week (see modules/billingSchedule.ts); this is just how
 // often the bot checks whether a run is due.
 export const BILLING_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -30,5 +30,4 @@ export const PREMIUM_SEAT_PRICE_USD = 40;
 // outside the weekly cycle can skip ahead. Slightly under 7/14/21 days so the weekly runs, which
 // land at ~7/14/21 days old, always clear them despite scheduling jitter.
 export const LATE_ONE_AFTER_DAYS = 6;
-export const LATE_TWO_AFTER_DAYS = 13;
 export const DEACTIVATE_AFTER_DAYS = 20;

@@ -1,18 +1,16 @@
 /**
- * DMs the people in the "HQ" and "Clubs" paying orgs (and only those two) their group's
- * payment code and payment links. The message is exactly:
+ * DMs the Claude Users in the "HQ" and "Clubs" paying orgs (and only those two) their OWN payment
+ * code and payment links. Billing is per person now, so each user gets one DM about their own
+ * seat ($8 / $40 premium), never the group total. The message is exactly:
  *   sorry, here is ur payment code <code> and here are the links: <donate> | <transfer>
+ *   followed by a bold line asking them to forward it to whoever pays for them.
+ * Deactivated users, users without a Slack ID and users already paid this month are skipped; someone in both orgs is DMed once.
  *
- * Before quoting a code, it creates each group's payment record for the current month if one
+ * Before quoting a code, it creates each person's payment record for the current month if one
  * doesn't exist yet (a real Airtable write, in test and --live modes; --dry only reports it), so
  * the message carries that month's PAY- code. Billing then sees the record and won't create
- * another. The code and links come from billing.ts (getGroupPaymentInfo), identical to the ones
+ * another. The code and links come from billing.ts (getUserPaymentInfo), identical to the ones
  * billing's own DMs use, so a payment made through them is detected automatically.
- * Amounts are the GROUP total (each member's $8 / $40 premium rate summed), not per person.
- *
- * Who receives it:
- *   (default)     every member of each group, one DM per group they're in
- *   --lead-only   only each group's lead payee (the "paying slack ID", else the first member)
  *
  * Modes:
  *   (default)  test: redirects every DM to neon@hackclub.com so the message can be previewed
@@ -23,7 +21,7 @@
  */
 import { getRecords, getRecord } from "../modules/airtable";
 import { slackClient } from "../modules/slackApp";
-import { ensureCurrentMonthPaymentRecord, getGroupPaymentInfo, type GroupPaymentInfo } from "../modules/billing";
+import { ensureCurrentMonthPaymentRecord, getUserPaymentInfo } from "../modules/billing";
 
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
@@ -35,34 +33,38 @@ const TARGET_ORGS = [
 
 const DRY_RUN = process.argv.includes("--dry");
 const TEST_MODE = !process.argv.includes("--live");
-const LEAD_ONLY = process.argv.includes("--lead-only");
 const TEST_EMAIL = "neon@hackclub.com";
 
+/** One Claude User to DM, identified by their Airtable record. */
 interface Recipient {
+    userId: string;
     email: string;
     slackId: string;
 }
 
-function buildMessage(info: GroupPaymentInfo): string {
-    return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>`;
+function buildMessage(info: { displayCode: string; donationUrl: string; transferUrl: string }): string {
+    return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>\n\n*if someone else pays for you forward this message to them*`;
 }
 
-/** The people to DM for one group: every member with a Slack ID, or just the lead payee. */
-async function getRecipients(orgId: string, info: GroupPaymentInfo): Promise<Recipient[]> {
+/** Adds one org's members to the per-user recipient map, skipping deactivated users and users without a Slack ID. */
+async function collectRecipients(orgId: string, recipients: Map<string, Recipient>): Promise<void> {
     const org = await getRecord(ORGS_TABLE, orgId);
-    const members = await Promise.all(((org.fields["Claude Users"] as string[]) ?? []).map((id) => getRecord(CLAUDE_USERS_TABLE, id)));
+    const memberIds = (org.fields["Claude Users"] as string[]) ?? [];
+    const members = await Promise.all(memberIds.map((id) => getRecord(CLAUDE_USERS_TABLE, id)));
 
-    const recipients: Recipient[] = [];
     for (const member of members) {
         const email = (member.fields["Email"] as string | undefined) ?? "(no email)";
         const slackId = member.fields["Slack ID"] as string | undefined;
+        if (member.fields["account deactivated"]) {
+            console.warn(`  [skip] ${email} — account deactivated`);
+            continue;
+        }
         if (!slackId) {
             console.warn(`  [skip] ${email} — no Slack ID`);
             continue;
         }
-        recipients.push({ email, slackId });
+        recipients.set(member.id, { userId: member.id, email, slackId });
     }
-    return LEAD_ONLY ? recipients.filter((r) => r.slackId === info.leadSlackId) : recipients;
 }
 
 let testSlackId: string | undefined;
@@ -82,6 +84,8 @@ console.log(
           : "Sending live DMs…\n"
 );
 
+const recipients = new Map<string, Recipient>(); // keyed by Claude User record ID, so nobody is DMed twice
+
 for (const target of TARGET_ORGS) {
     const org = await getRecord(ORGS_TABLE, target.id);
     const orgLabel = String(org.fields["Paid From"] ?? "").trim();
@@ -89,30 +93,35 @@ for (const target of TARGET_ORGS) {
         console.error(`Record ${target.id} is "${orgLabel}", expected "${target.label}" — refusing to send.`);
         process.exit(1);
     }
+    await collectRecipients(target.id, recipients);
+}
 
-    const record = await ensureCurrentMonthPaymentRecord(target.id, DRY_RUN);
-    if (record.created) console.log(`${target.label}: created this month's payment record (PAY-${record.paymentCode})`);
-    else if (DRY_RUN && !record.paymentCode) console.log(`${target.label}: [dry run] would create this month's payment record`);
+console.log(`${recipients.size} Claude User(s) to DM\n`);
 
-    const info = await getGroupPaymentInfo(target.id);
-    const message = buildMessage(info);
-    const recipients = await getRecipients(target.id, info);
-    console.log(`${target.label}: ${info.displayCode}, $${info.amountDueMonthly}/mo, ${recipients.length} recipient(s)`);
-    console.log(`  message: ${message}\n`);
-
-    for (const recipient of recipients) {
-        if (DRY_RUN) {
-            console.log(`  [would send] ${recipient.email} (${recipient.slackId})`);
-            continue;
-        }
-        try {
-            await slackClient.chat.postMessage({ channel: TEST_MODE ? testSlackId! : recipient.slackId, text: message });
-            console.log(`  [sent] ${recipient.email} (${recipient.slackId})${TEST_MODE ? ` — previewed to ${TEST_EMAIL}` : ""}`);
-        } catch (err) {
-            console.error(`  [error] ${recipient.email}:`, err);
-        }
+for (const recipient of recipients.values()) {
+    const record = await ensureCurrentMonthPaymentRecord(recipient.userId, DRY_RUN);
+    if (record.created) console.log(`${recipient.email}: created this month's payment record (PAY-${record.paymentCode})`);
+    if (record.paid) {
+        console.log(`[skip] ${recipient.email} — already paid for this month\n`);
+        continue;
     }
-    console.log();
+    if (DRY_RUN && !record.paymentCode) {
+        console.log(`[dry run] ${recipient.email}: would create this month's payment record and DM ${recipient.slackId}\n`);
+        continue;
+    }
+
+    const info = await getUserPaymentInfo(recipient.userId);
+    const message = buildMessage(info);
+    if (DRY_RUN) {
+        console.log(`[would send] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo\n  ${message}\n`);
+        continue;
+    }
+    try {
+        await slackClient.chat.postMessage({ channel: TEST_MODE ? testSlackId! : recipient.slackId, text: message });
+        console.log(`[sent] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo${TEST_MODE ? ` — previewed to ${TEST_EMAIL}` : ""}`);
+    } catch (err) {
+        console.error(`[error] ${recipient.email}:`, err);
+    }
 }
 
 console.log("Done.");

@@ -153,6 +153,8 @@ export interface HcbTransaction {
     memo: string;
     /** For transfers, the "What is the transfer for?" text the sender typed (carries our PAY- codes). */
     reason?: string;
+    /** For transfers, comments left on the transaction in HCB (filled by getHqPaymentTransactions). */
+    comments?: string[];
     amount_cents: number;
     date: string;
     type: HcbTransactionType;
@@ -296,7 +298,41 @@ async function fetchHqBalanceCents(): Promise<number> {
     return org.balance_cents;
 }
 
+/** Text of every comment on a transaction, oldest first (v4 `GET /comments?transaction_id=`). */
+async function fetchTransactionComments(transactionId: string): Promise<string[]> {
+    const comments = (await hcbFetch("/comments", { transaction_id: transactionId })) as { content?: string | null }[];
+    return comments.map((comment) => comment.content ?? "").filter(Boolean);
+}
+
+const getTransactionComments = rateLimit(fetchTransactionComments, 100);
+
+// Payers sometimes put the PAY- code in an HCB comment instead of the transfer's reason, so
+// payment matching needs those too. Comments cost one request per transaction, so only
+// transfers that don't already carry a PAY- code get looked up. One failed lookup is logged
+// and skipped so it can't take the whole billing check down.
+async function fetchHqPaymentTransactions(since: Date): Promise<HcbTransaction[]> {
+    const transactions = await fetchHqTransactions(since);
+    await Promise.all(
+        transactions
+            .filter((tx) => tx.type === "transfer" && !`${tx.memo} ${tx.reason ?? ""}`.includes("PAY-"))
+            .map(async (tx) => {
+                try {
+                    tx.comments = await getTransactionComments(tx.id);
+                } catch (err) {
+                    console.error(`[hcb] couldn't read comments on ${tx.id}:`, err);
+                }
+            })
+    );
+    return transactions;
+}
+
+/** Everything a transfer says about what it pays for: memo, reason and comments. */
+export function getTransferText(tx: HcbTransaction): string {
+    return [tx.memo, tx.reason, ...(tx.comments ?? [])].filter(Boolean).join(" ");
+}
+
 export const getHqTransactions = rateLimit(fetchHqTransactions, 100);
+export const getHqPaymentTransactions = rateLimit(fetchHqPaymentTransactions, 100);
 export const getHqBalanceCents = rateLimit(fetchHqBalanceCents, 100);
 export const getHqDonations = rateLimit(fetchHqDonations, 100);
 export const getHqDonationLink = fetchHqDonationLink;

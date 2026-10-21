@@ -13,7 +13,7 @@
 import { getRecord, getRecords, createRecords, updateRecords, deleteRecords } from "./airtable";
 import { generatePaymentCode, fetchExistingCodes, INVITE_CODE_PREFIX } from "./paymentCodes";
 import { currentMonthLabel } from "./billing";
-import { getHqDonationLink, getHqDonations, getHqTransactions } from "./hcb";
+import { getHqDonationLink, getHqDonations, getHqPaymentTransactions, getTransferText } from "./hcb";
 import type { HcbDonation, HcbTransaction } from "./hcb";
 import { sendSlackDm, inviteToChannel } from "./slack";
 import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD } from "./config";
@@ -69,8 +69,10 @@ function buildPaymentMessage(email: string, paymentCode: string): string {
     return `Claude seat for ${email} (PAY-${paymentCode})`;
 }
 
+// Invite codes carry the INV prefix and are distinctive on their own, so a payer who writes just
+// "INV1234" (e.g. in an HCB comment) still counts, with or without the PAY- prefix we hand out.
 function messageHasCode(message: string, paymentCode: string): boolean {
-    return message.includes(`PAY-${paymentCode}`);
+    return message.includes(paymentCode);
 }
 
 async function buildPaymentUrl(email: string, paymentCode: string, amountUsd: number): Promise<string> {
@@ -185,7 +187,7 @@ function findInvitePayment(
     if (donation) return { id: donation.id, date: donation.date.slice(0, 10) };
 
     const transfer = transactions.find(
-        (t) => t.type === "transfer" && t.amount_cents === expectedCents && messageHasCode(`${t.memo} ${t.reason ?? ""}`, invite.paymentCode)
+        (t) => t.type === "transfer" && t.amount_cents === expectedCents && messageHasCode(getTransferText(t), invite.paymentCode)
     );
     return transfer ? { id: transfer.id, date: transfer.date.slice(0, 10) } : undefined;
 }
@@ -243,7 +245,7 @@ export async function checkPendingInvites(dryRun = false): Promise<InviteCheckSu
     // the invite would be filtered out as "older" than it.
     const oldestCreatedAt = new Date(Math.min(...pending.map((p) => p.createdAt.getTime())));
     const since = new Date(oldestCreatedAt.toISOString().slice(0, 10));
-    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqTransactions(since)]);
+    const [donations, transactions] = await Promise.all([getHqDonations(since), getHqPaymentTransactions(since)]);
 
     for (const invite of pending) {
         const payment = findInvitePayment(invite, donations, transactions);
