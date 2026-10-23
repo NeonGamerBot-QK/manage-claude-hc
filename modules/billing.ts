@@ -2,7 +2,7 @@ import { getRecords, getRecord, createRecords, updateRecords } from "./airtable"
 import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
-import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS, DEACTIVATE_AFTER_DAYS } from "./config";
+import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS } from "./config";
 import { getHqBalanceCents, getHqDonationLink, getHqDonations, getHqPaymentTransactions, getHqTransactions, getTransferText, isAnthropicCharge } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
@@ -547,13 +547,13 @@ async function processPayee(
 
     if (payment.demoted) return { payee, updated: false, paid: false };
 
-    // One escalation step per run at most. "Late One" and deactivation wait until the record is old
-    // enough; gating on age is what guarantees "Late One" can never land an hour after a record was
-    // created, whatever triggers the run. "Late two" has no age gate: being already Late One is enough,
-    // so it lands on the very next run.
+    // One escalation step per run at most. Only "Late One" waits until the record is old enough;
+    // gating on age is what guarantees it can never land an hour after a record was created, whatever
+    // triggers the run. "Late two" and deactivation have no age gate: each lands on the very next run
+    // after the step before it.
     const ageDays = (Date.now() - payment.createdAt.getTime()) / 86_400_000;
     const bothLateSent = payment.lateOne && payment.lateTwo;
-    const requiredAgeDays = !payment.lateOne ? LATE_ONE_AFTER_DAYS : !payment.lateTwo ? 0 : DEACTIVATE_AFTER_DAYS;
+    const requiredAgeDays = !payment.lateOne ? LATE_ONE_AFTER_DAYS : 0;
 
     if (ageDays < requiredAgeDays) {
         console.log(

@@ -25,9 +25,8 @@ export const BILLING_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SEAT_PRICE_USD = 8;
 export const PREMIUM_SEAT_PRICE_USD = 40;
 
-// Minimum age of a month's Payments record before each escalation step may happen. Measured from
-// the record's creation (not from the last run), so no restart, extra run, or record created
-// outside the weekly cycle can skip ahead. Slightly under 7/14/21 days so the weekly runs, which
-// land at ~7/14/21 days old, always clear them despite scheduling jitter.
+// Minimum age of a month's Payments record before "Late One" may be sent. Measured from the
+// record's creation (not from the last run), so no restart, extra run, or record created outside
+// the weekly cycle can skip ahead. Slightly under 7 days so the weekly run, which lands at ~7 days
+// old, always clears it despite scheduling jitter. Late Two and deactivation follow on the next runs.
 export const LATE_ONE_AFTER_DAYS = 6;
-export const DEACTIVATE_AFTER_DAYS = 20;
