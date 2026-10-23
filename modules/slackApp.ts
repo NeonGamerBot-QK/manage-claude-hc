@@ -1,4 +1,4 @@
-import { App } from "@slack/bolt";
+import { App, LogLevel } from "@slack/bolt";
 import type { KnownBlock } from "@slack/types";
 import { describeStatus } from "./status";
 import { lookupSlackIdByEmail } from "./slack";
@@ -166,6 +166,9 @@ export const app = new App({
     token: process.env.SLACK_TOKEN,
     appToken: process.env.SLACK_APP_TOKEN,
     socketMode: true,
+    // Set SLACK_LOG_LEVEL=debug to see why Slack closes the socket (the disconnect reason
+    // is only logged at debug level). Defaults to bolt's usual INFO.
+    logLevel: (process.env.SLACK_LOG_LEVEL as LogLevel | undefined) ?? LogLevel.INFO,
 });
 
 // Other modules (e.g. modules/slack.ts) talk to Slack's Web API through this client

@@ -30,9 +30,16 @@ async function getCreds(): Promise<HcbCreds> {
     return creds;
 }
 
-async function fetchWithCreds(url: string): Promise<Response> {
+async function fetchWithCreds(url: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
     const { accessToken } = await getCreds();
-    return fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    return fetch(url, {
+        method: init.method,
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
 }
 
 /**
@@ -92,13 +99,13 @@ async function alertAdminAuthBroken(): Promise<void> {
     await sendSlackDm(ADMIN_SLACK_ID, message);
 }
 
-async function hcbFetch(path: string, params: Record<string, string> = {}): Promise<any> {
+async function hcbFetch(path: string, params: Record<string, string> = {}, init: { method?: string; body?: unknown } = {}): Promise<any> {
     const query = new URLSearchParams(params);
     const url = `${HCB_BASE}${path}${query.size ? `?${query}` : ""}`;
 
-    let res = await fetchWithCreds(url);
+    let res = await fetchWithCreds(url, init);
     if (res.status === 401 && (await recoverFromUnauthorized())) {
-        res = await fetchWithCreds(url);
+        res = await fetchWithCreds(url, init);
     }
 
     if (res.status === 401) await alertAdminAuthBroken();
@@ -160,6 +167,8 @@ export interface HcbTransaction {
     type: HcbTransactionType;
     pending: boolean;
     user?: HcbUser;
+    /** IDs (tag_...) of the tags currently on the transaction. */
+    tagIds: string[];
 }
 
 export interface HcbDonation {
@@ -180,6 +189,7 @@ interface RawHcbTransaction {
     pending: boolean;
     card_charge?: { card?: { user?: { id: string; name: string } } };
     transfer?: { reason?: string | null };
+    tags?: { id: string }[];
     [kind: string]: unknown;
 }
 
@@ -206,6 +216,7 @@ function normalizeTransaction(raw: RawHcbTransaction): HcbTransaction {
         type,
         pending: raw.pending,
         user: cardUser ? { id: cardUser.id, full_name: cardUser.name } : undefined,
+        tagIds: (raw.tags ?? []).map((tag) => tag.id),
     };
 }
 
@@ -329,6 +340,19 @@ async function fetchHqPaymentTransactions(since: Date): Promise<HcbTransaction[]
 /** Everything a transfer says about what it pays for: memo, reason and comments. */
 export function getTransferText(tx: HcbTransaction): string {
     return [tx.memo, tx.reason, ...(tx.comments ?? [])].filter(Boolean).join(" ");
+}
+
+/**
+ * Puts a tag on an HCB transaction. v4's update REPLACES the transaction's whole tag list,
+ * so the tags it already has are sent along too — otherwise tagging would wipe them.
+ */
+export async function addTagToHqTransaction(tx: HcbTransaction, tagId: string): Promise<void> {
+    if (tx.tagIds.includes(tagId)) return;
+    await hcbFetch(`/organizations/${HQ_ORG_SLUG}/transactions/${tx.id}`, {}, {
+        method: "PATCH",
+        body: { tag_ids: [...tx.tagIds, tagId] },
+    });
+    tx.tagIds.push(tagId);
 }
 
 export const getHqTransactions = rateLimit(fetchHqTransactions, 100);

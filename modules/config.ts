@@ -18,7 +18,7 @@ export const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 export const POLL_INTERVAL_MS = 60 * 1000;   // poll HCB every minute
 // The billing cycle itself runs once a week (see modules/billingSchedule.ts); this is just how
 // often the bot checks whether a run is due.
-export const BILLING_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+export const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 export const BILLING_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Per-seat monthly prices (USD). A Claude Users row's "premium" checkbox picks the rate.
