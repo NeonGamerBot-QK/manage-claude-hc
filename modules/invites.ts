@@ -173,21 +173,50 @@ export async function fetchPendingInvites(): Promise<PendingInvite[]> {
     return invites;
 }
 
-/** Finds the HCB donation or transfer paying for this invite: exact amount + its PAY- code. */
+/**
+ * Parses "($8, PAY-INV1234)" style entries out of a bundled payment message, where one payer
+ * covers several invites in a single transfer. Returns each listed code with its amount in cents.
+ */
+export function parseBundledEntries(message: string): { code: string; cents: number }[] {
+    const entryPattern = /\(\s*\$\s*(\d+(?:\.\d{1,2})?)\s*,\s*(?:PAY-)?(\w+)\s*\)/g;
+    return [...message.matchAll(entryPattern)].map((match) => ({
+        code: match[2]!,
+        cents: Math.round(Number(match[1]) * 100),
+    }));
+}
+
+/**
+ * True when a payment of `totalCents` pays this invite: either it is exactly the seat price
+ * and names the code, or it is a bundle whose listed entries add up to the total and include
+ * this invite's code at (at least) the seat price. Requiring the sum to match the real
+ * amount stops a message from claiming more than was actually paid.
+ */
+export function paymentCoversInvite(message: string, totalCents: number, invite: PendingInvite): boolean {
+    if (!messageHasCode(message, invite.paymentCode)) return false;
+
+    const seatCents = Math.round(getSeatPrice(invite.premium) * 100);
+    if (totalCents === seatCents) return true;
+
+    const entries = parseBundledEntries(message);
+    const listedTotal = entries.reduce((sum, entry) => sum + entry.cents, 0);
+    if (entries.length < 2 || listedTotal !== totalCents) return false;
+
+    return entries.some((entry) => entry.code === invite.paymentCode && entry.cents >= seatCents);
+}
+
+/** Finds the HCB donation or transfer paying for this invite: its PAY- code + a covering amount. */
 function findInvitePayment(
     invite: PendingInvite,
     donations: HcbDonation[],
     transactions: HcbTransaction[]
 ): { id: string; date: string } | undefined {
-    const expectedCents = Math.round(getSeatPrice(invite.premium) * 100);
-
     const donation = donations.find(
-        (d) => !d.refunded && d.amount_cents === expectedCents && messageHasCode(d.message, invite.paymentCode)
+        (d) => !d.refunded && paymentCoversInvite(d.message, d.amount_cents, invite)
     );
     if (donation) return { id: donation.id, date: donation.date.slice(0, 10) };
 
     const transfer = transactions.find(
-        (t) => t.type === "transfer" && t.amount_cents === expectedCents && messageHasCode(getTransferText(t), invite.paymentCode)
+        (t) => t.type === "transfer" && paymentCoversInvite(getTransferText(t), t.amount_cents, invite)
     );
     return transfer ? { id: transfer.id, date: transfer.date.slice(0, 10) } : undefined;
 }
