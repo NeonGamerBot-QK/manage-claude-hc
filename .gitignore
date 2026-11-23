@@ -37,8 +37,9 @@ data.csv
 *.har
 1.txt
 *.log
-# HCB OAuth tokens (live secrets)
-creds.json
 
 # last billing run timestamp (local state)
 billing-state.json
+
+# legacy HCB OAuth tokens (live secrets) — migrated to Airtable, delete this file
+creds.json
