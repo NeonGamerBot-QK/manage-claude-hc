@@ -113,11 +113,21 @@ function isBillable(record: AirtableRecord): boolean {
 }
 
 let cachedHcb: { value: { balanceUsd?: number; anthropicChargedUsd?: number }; expiresAt: number } | undefined;
+let hcbInFlight: Promise<{ balanceUsd?: number; anthropicChargedUsd?: number }> | undefined;
+// A cold HCB fetch (token refresh + paginated transactions) can take 10s+; the page shouldn't wait that long.
+const HCB_WAIT_MS = 4000;
 
 /** HCB figures are best-effort: missing creds or an outage just blanks those two cards. */
 async function loadHcbFigures(): Promise<{ balanceUsd?: number; anthropicChargedUsd?: number }> {
     if (cachedHcb && cachedHcb.expiresAt > Date.now()) return cachedHcb.value;
 
+    // Keep fetching in the background after we stop waiting, so the next load has the numbers.
+    hcbInFlight ??= fetchHcbFigures().finally(() => { hcbInFlight = undefined; });
+    const timeout = new Promise<{ balanceUsd?: number; anthropicChargedUsd?: number }>((resolve) => setTimeout(() => resolve(cachedHcb?.value ?? {}), HCB_WAIT_MS));
+    return Promise.race([hcbInFlight, timeout]);
+}
+
+async function fetchHcbFigures(): Promise<{ balanceUsd?: number; anthropicChargedUsd?: number }> {
     const value: { balanceUsd?: number; anthropicChargedUsd?: number } = {};
     try {
         const hcb = await import("../../modules/hcb");
@@ -167,9 +177,10 @@ export class AirtableStore implements DashboardStore {
     }
 
     async getOverview(): Promise<Overview> {
-        const { users, orgNames, paymentRows, currentPayments } = await this.loadRows();
+        const rows = await this.loadRows();
+        const { users, orgNames, paymentRows, currentPayments } = rows;
         const billableUsers = users.filter(isBillable).map((user) => toUserRow(user, orgNames, currentPayments));
-        const pendingInvites = (await this.listInvites()).length;
+        const pendingInvites = this.buildInvites(rows).length;
         const monthlyPayments = paymentRows.filter((payment) => !isInviteCode(payment.code));
         return buildOverview(billableUsers, monthlyPayments, pendingInvites, await loadHcbFigures());
     }
@@ -230,7 +241,11 @@ export class AirtableStore implements DashboardStore {
     }
 
     async listInvites(): Promise<InviteRow[]> {
-        const { payments, paymentRows, orgNames, userById } = await this.loadRows();
+        return this.buildInvites(await this.loadRows());
+    }
+
+    /** Pending invites from rows that are already loaded: unpaid INV rows whose person has no paying org yet. */
+    private buildInvites({ payments, paymentRows, orgNames, userById }: Awaited<ReturnType<AirtableStore["loadRows"]>>): InviteRow[] {
         const rawPaymentById = new Map(payments.map((record) => [record.id, record]));
         const invites: InviteRow[] = [];
         for (const payment of paymentRows) {

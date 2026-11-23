@@ -39,6 +39,8 @@ const authRoutes = {
 
 const server = Bun.serve({
     port: PORT,
+    // Bun closes a connection after 10s of silence by default; cold Airtable/HCB loads can exceed that.
+    idleTimeout: 120,
     // Host defaults to loopback; set DASH_HOST=0.0.0.0 only behind auth (e.g. in a container).
     hostname: process.env.DASH_HOST ?? "127.0.0.1",
     routes: {
