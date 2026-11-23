@@ -6,7 +6,7 @@ import {
     BILLING_INTERVAL_MS, DRY_RUN, LATE_ONE_AFTER_DAYS, PREMIUM_SEAT_PRICE_USD, SEAT_PRICE_USD, SKIP_SLACK, TEST_MODE,
 } from "../../modules/config";
 import type {
-    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, UserPatch, UserRow,
+    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
 } from "../types";
 import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState, monthSortKey } from "./derive";
 
@@ -288,6 +288,12 @@ export class AirtableStore implements DashboardStore {
             premium: input.premium,
         });
         return { paymentCode: created.paymentCode, amountUsd: created.amountUsd };
+    }
+
+    async searchSlackUsers(query: string): Promise<SlackUserMatch[]> {
+        // Imported lazily so the Slack client is only loaded when someone actually searches.
+        const { searchSlackUsers } = await import("../../modules/slackDirectory");
+        return searchSlackUsers(query);
     }
 
     async cancelInvite(paymentRecordId: string): Promise<void> {

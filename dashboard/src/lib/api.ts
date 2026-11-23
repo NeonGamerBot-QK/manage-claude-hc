@@ -1,5 +1,5 @@
 import type {
-    BotStatus, CurrentUser, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, UserPatch, UserRow,
+    BotStatus, CurrentUser, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
 } from "../../types";
 
 /** Sends a JSON request and returns the parsed body, throwing the server's error message on failure. */
@@ -32,6 +32,7 @@ export const api = {
     users: () => request<UserRow[]>("/api/users"),
     updateUser: (id: string, patch: UserPatch) => request<UserRow>(`/api/users/${id}`, send("PATCH", patch)),
     deleteUser: (id: string) => request<void>(`/api/users/${id}`, send("DELETE")),
+    searchSlackUsers: (query: string) => request<SlackUserMatch[]>(`/api/slack/users?q=${encodeURIComponent(query)}`),
     payments: () => request<PaymentRow[]>("/api/payments"),
     updatePayment: (id: string, patch: PaymentPatch) => request<PaymentRow>(`/api/payments/${id}`, send("PATCH", patch)),
     invites: () => request<InviteRow[]>("/api/invites"),

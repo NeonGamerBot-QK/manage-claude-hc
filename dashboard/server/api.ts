@@ -68,6 +68,15 @@ export function parsePaymentPatch(body: Record<string, unknown>): PaymentPatch {
     return patch;
 }
 
+const MAX_SLACK_QUERY_LENGTH = 100;
+
+/** Trims and bounds a Slack search query. An empty query is fine and simply returns no matches. */
+export function parseSlackQuery(raw: string | null): string {
+    const query = (raw ?? "").trim();
+    if (query.length > MAX_SLACK_QUERY_LENGTH) throw new ValidationError(`"q" must be at most ${MAX_SLACK_QUERY_LENGTH} characters.`);
+    return query;
+}
+
 /** Validates the "Add Claude user" form. */
 export function parseNewInvite(body: Record<string, unknown>): NewInviteInput {
     const email = optionalString(body, "email", EMAIL_PATTERN, "must be a valid email address");
@@ -117,6 +126,7 @@ export function createApiRoutes(store: DashboardStore, getUser?: (request: Reque
         "/api/status": { GET: handle(() => store.getStatus()) },
         "/api/orgs": { GET: handle(() => store.listOrgs()) },
         "/api/users": { GET: handle(() => store.listUsers()) },
+        "/api/slack/users": { GET: handle(async (request) => store.searchSlackUsers(parseSlackQuery(new URL(request.url).searchParams.get("q")))) },
         "/api/preview/:id": { GET: handle(async (request) => store.getPersonView(requireRecordId(request.params.id))) },
         "/api/users/:id": {
             PATCH: handle(async (request) => store.updateUser(requireRecordId(request.params.id), parseUserPatch(await readJsonObject(request)))),

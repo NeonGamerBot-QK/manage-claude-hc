@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createApiRoutes, isSameOrigin, parseNewInvite, parsePaymentPatch, parseUserPatch, ValidationError } from "../dashboard/server/api";
+import { createApiRoutes, isSameOrigin, parseNewInvite, parsePaymentPatch, parseSlackQuery, parseUserPatch, ValidationError } from "../dashboard/server/api";
+import { fuzzyFilterSlackUsers } from "../modules/slackDirectory";
 import { DemoStore } from "../dashboard/server/demoStore";
 
 type RouteHandler = (request: Request & { params: Record<string, string> }) => Promise<Response>;
@@ -99,4 +100,29 @@ describe("person preview", () => {
         const routes = createApiRoutes(new DemoStore());
         expect((await call(routes, "/api/preview/:id", "GET", { id: "ghost99" })).status).toBe(500);
     });
+});
+
+describe("Slack user search", () => {
+    const members = [
+        { id: "U1", name: "Joaquin Schere", displayName: "guac", email: "joaquin@hackclub.com" },
+        { id: "U2", name: "José Álvarez", displayName: "jose", email: "jose@example.com" },
+        { id: "U3", name: "Amber Lee", displayName: "amber", email: "amber@hackclub.com" },
+    ];
+
+    test("matches by display name", () => expect(fuzzyFilterSlackUsers(members, "guac")[0]?.id).toBe("U1"));
+    test("matches by email and ignores accents", () => {
+        expect(fuzzyFilterSlackUsers(members, "amber@hack")[0]?.id).toBe("U3");
+        expect(fuzzyFilterSlackUsers(members, "jose alvarez")[0]?.id).toBe("U2");
+    });
+    test("requires every token to match", () => expect(fuzzyFilterSlackUsers(members, "amber schere")).toEqual([]));
+    test("tolerates skipped letters on longer tokens", () => expect(fuzzyFilterSlackUsers(members, "jqn")[0]?.id).toBe("U1"));
+    test("returns nothing for an empty query", () => expect(fuzzyFilterSlackUsers(members, "  ")).toEqual([]));
+    test("the API route searches the demo store", async () => {
+        const routes = createApiRoutes(new DemoStore());
+        const handler = (routes["/api/slack/users"] as Record<string, RouteHandler>)["GET"]!;
+        const request = Object.assign(new Request("http://localhost:3100/api/slack/users?q=amber"), { params: {} });
+        const body = (await (await handler(request)).json()) as { id: string }[];
+        expect(body.map((member) => member.id)).toEqual(["U0DEMO002"]);
+    });
+    test("rejects overlong queries", () => expect(() => parseSlackQuery("x".repeat(101))).toThrow(ValidationError));
 });

@@ -1,7 +1,13 @@
 import type {
-    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, UserPatch, UserRow,
+    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
 } from "../types";
 import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState } from "./derive";
+
+const DEMO_SLACK_MEMBERS: SlackUserMatch[] = [
+    { id: "U0DEMO001", name: "Joaquin Schere", displayName: "guac", email: "joaquin@example.com" },
+    { id: "U0DEMO002", name: "Amber Lee", displayName: "amber", email: "amber@example.com" },
+    { id: "U0DEMO003", name: "Max Goldberg-Spar", displayName: "max", email: "max@example.com" },
+];
 
 const SEAT_PRICE_USD = 8;
 const PREMIUM_SEAT_PRICE_USD = 40;
@@ -183,6 +189,12 @@ export class DemoStore implements DashboardStore {
             premium: input.premium, orgName: this.orgName(input.orgId), amountUsd, createdAt: new Date().toISOString(),
         });
         return { paymentCode: code, amountUsd };
+    }
+
+    async searchSlackUsers(query: string): Promise<SlackUserMatch[]> {
+        // Demo mode has no Slack workspace, so search a few made-up members with the real matcher.
+        const { fuzzyFilterSlackUsers } = await import("../../modules/slackDirectory");
+        return fuzzyFilterSlackUsers(DEMO_SLACK_MEMBERS, query);
     }
 
     async cancelInvite(paymentRecordId: string): Promise<void> {

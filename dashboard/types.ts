@@ -139,6 +139,16 @@ export interface NewInviteInput {
 }
 
 /** Every operation the API exposes; the Airtable and demo stores both implement it. */
+/** One Slack workspace member as shown in the Slack ID picker. */
+export interface SlackUserMatch {
+    id: string;
+    /** Real name (falls back to the handle). */
+    name: string;
+    displayName: string;
+    email?: string;
+    avatarUrl?: string;
+}
+
 export interface DashboardStore {
     getOverview(): Promise<Overview>;
     listUsers(): Promise<UserRow[]>;
@@ -152,5 +162,7 @@ export interface DashboardStore {
     createInvite(input: NewInviteInput): Promise<{ paymentCode: string; amountUsd: number }>;
     cancelInvite(paymentRecordId: string): Promise<void>;
     listOrgs(): Promise<OrgRow[]>;
+    /** Fuzzy search of the Slack workspace by name, handle or email, for picking a Slack ID. */
+    searchSlackUsers(query: string): Promise<SlackUserMatch[]>;
     getStatus(): Promise<BotStatus>;
 }
