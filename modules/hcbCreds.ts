@@ -1,14 +1,13 @@
 /**
- * HCB OAuth credentials, stored in a gitignored creds.json at the project root:
- *   { "clientId": "...", "clientSecret": "..." (optional), "accessToken": "...", "refreshToken": "..." }
- *
- * Unlike env vars, this file can be rewritten at runtime — so a refreshed token pair
- * survives a restart, and re-running scripts/hcb-auth.ts fixes a live bot without one.
- * On first run with no creds.json, it's seeded from the old HCB_* env vars if they exist.
+ * HCB OAuth credentials. The rotating token pair lives in the single row of the "HCB token"
+ * Airtable table (fields: access_token, refr_token, time = a computed last-modified field Airtable fills in itself), so a refreshed pair
+ * survives restarts and is shared by every process (bot, scripts, dashboard) without a file.
+ * The OAuth app's client ID/secret are static, so they come from the environment instead:
+ *   HCB_CLIENT_ID (required), HCB_CLIENT_SECRET (only for a confidential app).
  */
-import { chmod } from "node:fs/promises";
+import { createRecords, getRecords, updateRecords } from "./airtable";
 
-const CREDS_PATH = new URL("../creds.json", import.meta.url).pathname;
+const HCB_TOKEN_TABLE = process.env.AIRTABLE_HCB_TOKEN_TABLE ?? "HCB token";
 
 export const HCB_BASE = "https://hcb.hackclub.com/api/v4";
 // Must exactly match a redirect URI registered on the HCB OAuth app. Nothing listens here —
@@ -29,45 +28,40 @@ interface TokenResponse {
     expires_in: number;
 }
 
-/** Reads creds.json, or returns undefined if it's missing or malformed. */
-export async function readCredsFile(): Promise<HcbCreds | undefined> {
-    const file = Bun.file(CREDS_PATH);
-    if (!(await file.exists())) return undefined;
-
-    try {
-        const creds = (await file.json()) as Partial<HcbCreds>;
-        if (!creds.clientId || !creds.accessToken || !creds.refreshToken) return undefined;
-        return creds as HcbCreds;
-    } catch (err) {
-        console.error(`[hcb] creds.json is not valid JSON:`, err);
-        return undefined;
-    }
+/** The OAuth app's client ID/secret from the environment, or undefined if no client ID is set. */
+export function getHcbClient(): { clientId: string; clientSecret?: string } | undefined {
+    const { HCB_CLIENT_ID, HCB_CLIENT_SECRET } = process.env;
+    if (!HCB_CLIENT_ID) return undefined;
+    return { clientId: HCB_CLIENT_ID, ...(HCB_CLIENT_SECRET ? { clientSecret: HCB_CLIENT_SECRET } : {}) };
 }
 
-/** Writes creds.json readable by the owner only (0600) — it holds live API tokens. */
-export async function writeCredsFile(creds: HcbCreds): Promise<void> {
-    await Bun.write(CREDS_PATH, JSON.stringify(creds, null, 2) + "\n");
-    // Bun.write's `mode` only applies when it creates the file, so enforce it explicitly.
-    await chmod(CREDS_PATH, 0o600);
+/** Reads the token pair from Airtable's "HCB token" row, or undefined if the row is missing/incomplete. */
+export async function readStoredTokens(): Promise<{ accessToken: string; refreshToken: string } | undefined> {
+    const [row] = await getRecords(HCB_TOKEN_TABLE, { maxRecords: 1 });
+    const accessToken = row?.fields["access_token"] as string | undefined;
+    const refreshToken = row?.fields["refr_token"] as string | undefined;
+    return accessToken && refreshToken ? { accessToken, refreshToken } : undefined;
 }
 
-/** Loads creds.json, seeding it from the legacy HCB_* env vars the first time. */
+/** Saves a token pair to the "HCB token" row, creating it on first use. Never writes `time`: it's computed. */
+export async function writeStoredTokens(tokens: { accessToken: string; refreshToken: string }): Promise<void> {
+    const fields = { access_token: tokens.accessToken, refr_token: tokens.refreshToken };
+    const [row] = await getRecords(HCB_TOKEN_TABLE, { maxRecords: 1 });
+    if (row) await updateRecords(HCB_TOKEN_TABLE, [{ id: row.id, fields }]);
+    else await createRecords(HCB_TOKEN_TABLE, [fields]);
+}
+
+/** Reads the stored token pair and combines it with the env client. Undefined if either half is missing. */
 export async function loadCreds(): Promise<HcbCreds | undefined> {
-    const fromFile = await readCredsFile();
-    if (fromFile) return fromFile;
+    const client = getHcbClient();
+    if (!client) return undefined;
+    const tokens = await readStoredTokens();
+    return tokens ? { ...client, ...tokens } : undefined;
+}
 
-    const { HCB_CLIENT_ID, HCB_CLIENT_SECRET, HCB_API_TOKEN, HCB_REFRESH_TOKEN } = process.env;
-    if (!HCB_CLIENT_ID || !HCB_API_TOKEN || !HCB_REFRESH_TOKEN) return undefined;
-
-    const seeded: HcbCreds = {
-        clientId: HCB_CLIENT_ID,
-        ...(HCB_CLIENT_SECRET ? { clientSecret: HCB_CLIENT_SECRET } : {}),
-        accessToken: HCB_API_TOKEN,
-        refreshToken: HCB_REFRESH_TOKEN,
-    };
-    await writeCredsFile(seeded);
-    console.log("[hcb] seeded creds.json from HCB_* env vars — they can be removed from .env now");
-    return seeded;
+/** Persists the token half of the creds (the client half lives in env). */
+export async function saveCreds(creds: HcbCreds): Promise<void> {
+    await writeStoredTokens(creds);
 }
 
 /** The URL an admin opens to approve the bot's access to HCB. */

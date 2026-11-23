@@ -17,7 +17,7 @@
  *   --live     actually sends to the real recipients
  *   --dry      sends and writes nothing at all, just prints who would get what
  *
- * Requires AIRTABLE_API_KEY, AIRTABLE_BASE, SLACK_TOKEN, SLACK_APP_TOKEN, HCB creds in creds.json.
+ * Requires AIRTABLE_API_KEY, AIRTABLE_BASE, SLACK_TOKEN, SLACK_APP_TOKEN, HCB_CLIENT_ID plus the "HCB token" Airtable row.
  */
 import { getRecords, getRecord } from "../modules/airtable";
 import { slackClient } from "../modules/slackApp";

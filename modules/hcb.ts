@@ -2,7 +2,7 @@ import { search, select, input } from "@inquirer/prompts";
 import { rateLimit } from "./ratelimit";
 import { sendSlackDm } from "./slack";
 import { ADMIN_SLACK_ID, SKIP_SLACK } from "./config";
-import { HCB_BASE, buildAuthorizeUrl, loadCreds, readCredsFile, refreshCreds, writeCredsFile } from "./hcbCreds";
+import { HCB_BASE, buildAuthorizeUrl, getHcbClient, loadCreds, refreshCreds, saveCreds } from "./hcbCreds";
 import type { HcbCreds } from "./hcbCreds";
 
 // HCB's v4 API (https://github.com/hackclub/hcb, dev-docs/v4-api/) replaces v3's
@@ -13,9 +13,9 @@ import type { HcbCreds } from "./hcbCreds";
 //
 // There's no personal-access-token shortcut (see dev-docs/v4-api/standards.md#authentication)
 // — credentials come from a one-time OAuth authorization (scripts/hcb-auth.ts) and live in
-// the gitignored creds.json (see modules/hcbCreds.ts). Access tokens expire after 2 hours and
+// the "HCB token" Airtable table (see modules/hcbCreds.ts). Access tokens expire after 2 hours and
 // this module runs as a long-lived poller, so hcbFetch refreshes on a 401 and saves the new
-// pair back to creds.json. If that fails too (refresh token revoked/expired), the admin gets
+// pair back to Airtable. If that fails too (refresh token revoked/expired), the admin gets
 // a Slack DM with a fresh OAuth link.
 const PAGE_LIMIT = 100; // v4's cursor pagination caps `limit` at 100 per page
 const HQ_ORG_SLUG = "hq-claude-clearinghouse"; // the HCB org this bot polls for Claude charges/payments
@@ -26,7 +26,7 @@ let lastAuthAlertAt = 0;
 
 async function getCreds(): Promise<HcbCreds> {
     creds ??= await loadCreds();
-    if (!creds) throw new Error("No HCB credentials — create creds.json by running `bun scripts/hcb-auth.ts`.");
+    if (!creds) throw new Error("No HCB credentials — set HCB_CLIENT_ID and fill the \"HCB token\" Airtable row by running `bun scripts/hcb-auth.ts`.");
     return creds;
 }
 
@@ -43,23 +43,23 @@ async function fetchWithCreds(url: string, init: { method?: string; body?: unkno
 }
 
 /**
- * Tries to recover from a 401: first picks up creds.json if it was rewritten while we were
+ * Tries to recover from a 401: first picks up the Airtable row if it was rewritten while we were
  * running (e.g. hcb-auth.ts was just re-run), otherwise uses the refresh token.
  * @returns true if we now hold different credentials worth retrying with.
  */
 async function refreshAccessToken(): Promise<boolean> {
     const current = await getCreds();
 
-    const onDisk = await readCredsFile();
-    if (onDisk && onDisk.accessToken !== current.accessToken) {
-        creds = onDisk;
+    const stored = await loadCreds().catch(() => undefined);
+    if (stored && stored.accessToken !== current.accessToken) {
+        creds = stored;
         return true;
     }
 
     try {
         creds = await refreshCreds(current);
-        await writeCredsFile(creds);
-        console.log("[hcb] refreshed OAuth access token and saved it to creds.json");
+        await saveCreds(creds);
+        console.log("[hcb] refreshed OAuth access token and saved it to Airtable");
         return true;
     } catch (err) {
         console.error("[hcb] token refresh failed:", err);
@@ -84,13 +84,13 @@ async function alertAdminAuthBroken(): Promise<void> {
     if (Date.now() - lastAuthAlertAt < AUTH_ALERT_COOLDOWN_MS) return;
     lastAuthAlertAt = Date.now();
 
-    const clientId = (await readCredsFile())?.clientId ?? creds?.clientId ?? process.env.HCB_CLIENT_ID;
-    const link = clientId ? buildAuthorizeUrl(clientId) : "(no HCB client ID on file — add it to creds.json first)";
+    const clientId = getHcbClient()?.clientId;
+    const link = clientId ? buildAuthorizeUrl(clientId) : "(no HCB client ID on file — set HCB_CLIENT_ID in the environment first)";
     const message = `🔑 The bot's HCB access stopped working (401 invalid_auth and the refresh token didn't work).
 
 1. Open <${link}|this link> and approve access
 2. Copy the \`code\` param from the localhost:3000 address bar it redirects to (the page won't load — that's expected)
-3. Run \`bun scripts/hcb-auth.ts\` and paste it. The running bot picks up the new creds.json on its own; no restart needed.`;
+3. Run \`bun scripts/hcb-auth.ts\` and paste it. The running bot picks up the new token on its own; no restart needed.`;
 
     if (SKIP_SLACK) {
         console.log(`[hcb] DRY RUN — would DM admin:\n${message}`);
