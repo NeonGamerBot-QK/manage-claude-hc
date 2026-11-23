@@ -22,6 +22,7 @@
 import { getRecords, getRecord } from "../modules/airtable";
 import { slackClient } from "../modules/slackApp";
 import { ensureCurrentMonthPaymentRecord, getUserPaymentInfo } from "../modules/billing";
+import { TRANSFER_CATEGORY_NOTE } from "../modules/hcb";
 
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
 const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
@@ -43,7 +44,7 @@ interface Recipient {
 }
 
 function buildMessage(info: { displayCode: string; donationUrl: string; transferUrl: string }): string {
-    return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>\n\n*if someone else pays for you forward this message to them*`;
+    return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>\n${TRANSFER_CATEGORY_NOTE}\n\n*if someone else pays for you forward this message to them*`;
 }
 
 /** Adds one org's members to the per-user recipient map, skipping deactivated users and users without a Slack ID. */

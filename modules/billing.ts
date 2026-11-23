@@ -3,7 +3,7 @@ import { generatePaymentCode, fetchExistingCodes, isInviteCode } from "./payment
 import { demoteToNoClaude } from "./claude";
 import { sendSlackDm } from "./slack";
 import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD, LATE_ONE_AFTER_DAYS } from "./config";
-import { getHqBalanceCents, getHqDonationLink, getHqDonations, getHqPaymentTransactions, getHqTransactions, getTransferText, isAnthropicCharge } from "./hcb";
+import { TRANSFER_CATEGORY_NOTE, buildHcbTransferUrl, getHqBalanceCents, getHqDonationLink, getHqDonations, getHqPaymentTransactions, getHqTransactions, getTransferText, isAnthropicCharge } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
 import type Airtable from "airtable";
 
@@ -176,14 +176,9 @@ async function buildDonationUrl(payee: Payee, leadPayeeEmail: string, month: str
 }
 
 function buildDisbursementUrl(payee: Payee, month: string, paymentCode: string | undefined): string {
-    const amountCents = Math.round(payee.amountDueMonthly * 100);
-    const url = new URL("https://hcb.hackclub.com/disbursements/new");
-    // The payer picks the source org themselves on HCB's form.
-    url.searchParams.set("amount", String(amountCents));
     // The message is just the same PAY- code the donation link embeds (nothing else, to keep
     // it short) — findTransferMatch requires this code to actually count a transfer as payment.
-    url.searchParams.set("message", paymentCodesList(paymentCode));
-    return url.toString();
+    return buildHcbTransferUrl(Math.round(payee.amountDueMonthly * 100), paymentCodesList(paymentCode));
 }
 
 /** DMs the payee (one Claude User) about their own bill. */
@@ -200,7 +195,7 @@ async function notify(
     }
     const donationLink = await buildDonationUrl(payee, payee.label, month, paymentCode);
     const disbursementLink = buildDisbursementUrl(payee, month, paymentCode);
-    const disbursementLine = `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>`;
+    const disbursementLine = `\n*Already have your own HCB org?* <${disbursementLink}|Transfer here instead>\n${TRANSFER_CATEGORY_NOTE}`;
     const message = `${headline}\n\n*Amount owed:* ${describePayee(payee)}\n<${donationLink}|Donate here>${disbursementLine}\n\n*if someone else pays for you forward this message to them*`;
 
     if (skipSlack) {

@@ -13,7 +13,7 @@
 import { getRecord, getRecords, createRecords, updateRecords, deleteRecords } from "./airtable";
 import { generatePaymentCode, fetchExistingCodes, INVITE_CODE_PREFIX } from "./paymentCodes";
 import { currentMonthLabel } from "./billing";
-import { getHqDonationLink, getHqDonations, getHqPaymentTransactions, getTransferText } from "./hcb";
+import { TRANSFER_CATEGORY_NOTE, buildHcbTransferUrl, getHqDonationLink, getHqDonations, getHqPaymentTransactions, getTransferText } from "./hcb";
 import type { HcbDonation, HcbTransaction } from "./hcb";
 import { sendSlackDm, inviteToChannel } from "./slack";
 import { ADMIN_SLACK_ID, SEAT_PRICE_USD, PREMIUM_SEAT_PRICE_USD } from "./config";
@@ -87,11 +87,8 @@ async function buildPaymentUrl(email: string, paymentCode: string, amountUsd: nu
 
 /** HCB transfer form for people paying from their own HCB org; findInvitePayment matches its memo. */
 function buildDisbursementUrl(paymentCode: string, amountUsd: number): string {
-    const url = new URL("https://hcb.hackclub.com/disbursements/new");
-    url.searchParams.set("amount", String(Math.round(amountUsd * 100)));
     // Just the code, nothing else — keeps the transfer message short.
-    url.searchParams.set("message", `PAY-${paymentCode}`);
-    return url.toString();
+    return buildHcbTransferUrl(Math.round(amountUsd * 100), `PAY-${paymentCode}`);
 }
 
 /**
@@ -131,12 +128,12 @@ export async function createPendingInvite(invite: NewInvite): Promise<CreatedInv
     if (invite.slackId) {
         await sendSlackDm(
             invite.slackId,
-            `You've been invited to Hack Club's Claude. To get your seat, pay *$${amountUsd}* here:\n<${paymentUrl}|Donate here>\n*Have your own HCB org?* <${transferUrl}|Transfer here instead>\n\nKeep the payment message as-is — it contains your payment code (PAY-${paymentCode}). You'll get a DM once it's received.`
+            `You've been invited to Hack Club's Claude. To get your seat, pay *$${amountUsd}* here:\n<${paymentUrl}|Donate here>\n*Have your own HCB org?* <${transferUrl}|Transfer here instead>\n${TRANSFER_CATEGORY_NOTE}\n\nKeep the payment message as-is — it contains your payment code (PAY-${paymentCode}). You'll get a DM once it's received.`
         );
     } else {
         await sendSlackDm(
             ADMIN_SLACK_ID,
-            `No Slack account was found for ${invite.email}, so I couldn't DM them. Forward them this payment link ($${amountUsd}, code PAY-${paymentCode}):\nDonate: ${paymentUrl}\nHCB transfer: ${transferUrl}`
+            `No Slack account was found for ${invite.email}, so I couldn't DM them. Forward them this payment link ($${amountUsd}, code PAY-${paymentCode}):\nDonate: ${paymentUrl}\nHCB transfer: ${transferUrl}\n${TRANSFER_CATEGORY_NOTE}`
         );
     }
 

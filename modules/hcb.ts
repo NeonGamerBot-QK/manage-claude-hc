@@ -510,3 +510,23 @@ export async function handleAnthropicCharge(tx: HcbTransaction, dryRun = false):
     // there's nothing real to do here yet — just log the charge instead of throwing on every poll.
     console.log(`[hcb] ${dryRun ? "DRY RUN — " : ""}invoice forwarding not yet implemented, skipping tx ${tx.id}`);
 }
+
+/** Slack line telling payers how to categorise an HCB transfer when they don't use our prefilled link. */
+export const TRANSFER_CATEGORY_NOTE = "_Transferring from your HCB org? Set it as a *Payment* in the *Software / subscriptions* category._";
+
+/**
+ * Prefilled HCB org-to-org transfer form. Transfers are filed as a "Payment" in the
+ * "Software / subscriptions" category, as HCB asked, so every Claude seat is categorised the
+ * same way. The payer still picks their own source org on HCB's form.
+ * @param amountCents - Transfer amount in cents.
+ * @param message - Memo carrying the PAY- code that payment matching looks for.
+ * @returns the full transfer URL.
+ */
+export function buildHcbTransferUrl(amountCents: number, message: string): string {
+    const url = new URL("https://hcb.hackclub.com/disbursements/new");
+    url.searchParams.set("amount", String(amountCents));
+    url.searchParams.set("message", message);
+    url.searchParams.set("transfer_type", "payment");
+    url.searchParams.set("disbursement[payment_category_slug]", "software-subscriptions");
+    return url.toString();
+}
