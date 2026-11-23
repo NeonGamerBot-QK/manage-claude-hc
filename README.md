@@ -17,7 +17,9 @@ This project was created using `bun init` in bun v1.3.9. [Bun](https://bun.com) 
 ## Admin dashboard
 
 ```bash
-bun run dash   # http://127.0.0.1:3100
+bun run dash        # dashboard + the Slack/billing bot (index.ts) in one process — http://127.0.0.1:3100
+bun run dash:only   # dashboard alone, with server hot reload
+bun run bot         # bot alone
 ```
 
 shadcn-admin-style UI for users, payments, invites, paying orgs and bot status. There is **no login**, so it only binds to `127.0.0.1` and refuses cross-origin writes.

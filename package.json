@@ -21,7 +21,10 @@
     "react-dom": "^19.3.1"
   },
   "scripts": {
-    "dash": "bun --hot dashboard/server.ts",
+    "start": "bun start.ts",
+    "dash": "bun start.ts",
+    "dash:only": "bun --hot dashboard/server.ts",
+    "bot": "bun index.ts",
     "test": "bun test"
   }
 }

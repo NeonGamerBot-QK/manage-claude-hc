@@ -1,4 +1,4 @@
-import { App, LogLevel } from "@slack/bolt";
+import { App, LogLevel, SocketModeReceiver } from "@slack/bolt";
 import type { KnownBlock } from "@slack/types";
 import { describeStatus } from "./status";
 import { lookupSlackIdByEmail } from "./slack";
@@ -162,13 +162,28 @@ async function publishStatsView(client: typeof slackClient, userId: string): Pro
 // Socket Mode opens an outbound websocket to Slack instead of running an HTTP server, so
 // there's no webhook URL to expose — only a bot token (SLACK_TOKEN, xoxb-...) and an
 // app-level token (SLACK_APP_TOKEN, xapp-..., needs the connections:write scope).
+const slackLogLevel = (process.env.SLACK_LOG_LEVEL as LogLevel | undefined) ?? LogLevel.INFO;
+
+// socket-mode 3.x watches the connection's health through undici-internal events (pong/ping
+// frames published on diagnostics channels) that Bun's WebSocket never emits. Left at the default
+// 5s/30s it concludes a healthy socket is dead and reconnects over and over ("A pong wasn't
+// received"). So the watchdog timeouts are effectively disabled here; Slack still ends each
+// connection itself every so often and the client auto-reconnects.
+const HEARTBEAT_WATCHDOG_DISABLED_MS = 2 * 60 * 60 * 1000;
+
+const receiver = new SocketModeReceiver({
+    appToken: process.env.SLACK_APP_TOKEN!,
+    logLevel: slackLogLevel,
+    clientPingTimeout: HEARTBEAT_WATCHDOG_DISABLED_MS,
+    serverPingTimeout: HEARTBEAT_WATCHDOG_DISABLED_MS,
+});
+
 export const app = new App({
     token: process.env.SLACK_TOKEN,
-    appToken: process.env.SLACK_APP_TOKEN,
-    socketMode: true,
+    receiver,
     // Set SLACK_LOG_LEVEL=debug to see why Slack closes the socket (the disconnect reason
     // is only logged at debug level). Defaults to bolt's usual INFO.
-    logLevel: (process.env.SLACK_LOG_LEVEL as LogLevel | undefined) ?? LogLevel.INFO,
+    logLevel: slackLogLevel,
 });
 
 // Other modules (e.g. modules/slack.ts) talk to Slack's Web API through this client
