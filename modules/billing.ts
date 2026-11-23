@@ -211,18 +211,37 @@ async function notify(
 }
 
 /**
- * This person's bill for the month. Their own record (they are its only person) always wins.
- * An older record shared by a whole group only counts once it's paid, so someone covered by a
- * group payment made before billing went per-person isn't chased again.
+ * Picks the Payments record that settles this person's bill for `month`.
+ *  1. Their own monthly record (they are its only person) always wins.
+ *  2. An older record shared by a whole group only counts once it's paid, so someone covered
+ *     by a group payment made before billing went per-person isn't chased again.
+ *  3. A PAID invite-seat record (INV code) for the month counts too: the invitee just paid for
+ *     this month's seat, so creating a PAY- record would bill them twice. An unpaid invite
+ *     record is never the monthly bill.
+ * Pure (no Airtable calls) so it can be unit tested.
  */
-async function findPaymentForMonth(payee: Payee, month: string): Promise<PaymentRecord | undefined> {
-    const records = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
-    // Invite-seat payments also carry a Month but aren't the monthly bill.
-    const monthly = records.filter((r) => r.fields["Month"] === month && !isInviteCode(r.fields[PAYMENT_CODE_FIELD]));
+export function selectMonthPayment(
+    records: Airtable.Record<Airtable.FieldSet>[],
+    month: string
+): PaymentRecord | undefined {
+    const forMonth = records.filter((r) => r.fields["Month"] === month);
+    const monthly = forMonth.filter((r) => !isInviteCode(r.fields[PAYMENT_CODE_FIELD]));
 
     const own = monthly.find((r) => ((r.fields["person"] as string[] | undefined) ?? []).length === 1);
     if (own) return parsePaymentRecord(own);
-    return monthly.map(parsePaymentRecord).find((payment) => payment.paid);
+
+    const paidGroupRecord = monthly.map(parsePaymentRecord).find((payment) => payment.paid);
+    if (paidGroupRecord) return paidGroupRecord;
+
+    return forMonth
+        .filter((r) => isInviteCode(r.fields[PAYMENT_CODE_FIELD]))
+        .map(parsePaymentRecord)
+        .find((payment) => payment.paid);
+}
+
+async function findPaymentForMonth(payee: Payee, month: string): Promise<PaymentRecord | undefined> {
+    const records = await Promise.all(payee.paymentIds.map((id) => getRecord(PAYMENTS_TABLE, id)));
+    return selectMonthPayment(records, month);
 }
 
 function isSameMonth(dateStr: string, month: string): boolean {
