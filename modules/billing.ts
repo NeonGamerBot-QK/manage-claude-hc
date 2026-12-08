@@ -23,6 +23,12 @@ const SKIPPED_PAYEE_IDS = new Set([
     "reckH1GVrF8KIVLAR", // Nobody (not using claude)
 ]);
 
+// Paying orgs whose members still get billed, but are never DMed about it (payment reminders,
+// late notices, deactivation and auto-pay failure messages all go through payingSlackId).
+const DM_SUPPRESSED_ORG_IDS = new Set([
+    "recUDHwCkW4L3uumB", // HCB
+]);
+
 // A "payee" is one Claude User billed for their own seat: their own monthly amount, their own
 // PAY- code and their own late/deactivation steps. Paying orgs no longer group the bill.
 interface Payee {
@@ -30,7 +36,7 @@ interface Payee {
     id: string;
     /** The user's email; used in HCB payment messages and logs. */
     label: string;
-    /** The user's own Slack ID, the only person billing DMs for this payee. */
+    /** The user's own Slack ID, the only person billing DMs for this payee. Undefined when they have none or their org suppresses DMs. */
     payingSlackId: string | undefined;
     claudeUserIds: string[];
     claudeUserEmails: string[];
@@ -91,10 +97,12 @@ function toSeatUser(record: Airtable.Record<Airtable.FieldSet>): SeatUser {
 /** Builds the payee for one Claude User: their own seat price, Slack ID and Payments links. */
 function parseUserPayee(record: Airtable.Record<Airtable.FieldSet>): Payee {
     const seat = toSeatUser(record);
+    const orgIds = (record.fields["Claude Paying Orgs"] as string[] | undefined) ?? [];
+    const dmsSuppressed = orgIds.some((orgId) => DM_SUPPRESSED_ORG_IDS.has(orgId));
     return {
         id: record.id,
         label: seat.email,
-        payingSlackId: record.fields["Slack ID"] as string | undefined,
+        payingSlackId: dmsSuppressed ? undefined : (record.fields["Slack ID"] as string | undefined),
         claudeUserIds: [record.id],
         claudeUserEmails: [seat.email],
         amountDueMonthly: seat.monthlyUsd,
@@ -190,7 +198,7 @@ async function notify(
     skipSlack = false
 ): Promise<void> {
     if (!payee.payingSlackId) {
-        console.warn(`[billing] ${payee.label}: no Slack ID on file, skipping DM`);
+        console.warn(`[billing] ${payee.label}: no Slack ID on file (or DMs suppressed for their org), skipping DM`);
         return;
     }
     const donationLink = await buildDonationUrl(payee, payee.label, month, paymentCode);
