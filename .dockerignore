@@ -1,0 +1,10 @@
+node_modules
+.git
+.env
+creds.json
+billing-state.json
+autopay.sqlite*
+*.har
+*.log
+1.txt
+tests

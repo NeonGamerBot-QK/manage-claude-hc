@@ -1,0 +1,17 @@
+services:
+  manage-claude:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Bound to localhost only; put a reverse proxy in front for anything public.
+      - "127.0.0.1:${DASH_PORT:-3100}:3100"
+    volumes:
+      # Encrypted auto-pay store (AUTOPAY_DB_PATH points here).
+      - autopay-data:/data
+      # The code hardcodes this path. Create the file first (`touch billing-state.json`),
+      # otherwise Docker creates a directory in its place.
+      - ./billing-state.json:/app/billing-state.json
+
+volumes:
+  autopay-data:
