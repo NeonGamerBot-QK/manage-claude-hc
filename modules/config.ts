@@ -15,7 +15,7 @@ export const ADMIN_SLACK_ID = "U07L45W79E1";
 export const DRY_RUN = process.env.DRY_RUN === "true";
 export const SKIP_SLACK = DRY_RUN || process.env.DRY_RUN === "2";
 
-export const POLL_INTERVAL_MS = 60 * 1000;   // poll HCB every minute
+export const POLL_INTERVAL_MS = 60 * 1000; // poll HCB every minute
 // The billing cycle itself runs once a week (see modules/billingSchedule.ts); this is just how
 // often the bot checks whether a run is due.
 export const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1000;
