@@ -1432,8 +1432,14 @@ export interface AutopayTarget {
  * Payments record exists first (that is where the PAY- code comes from), without sending a DM.
  * With dryRun it never creates the record, so `paymentCode` may be undefined.
  */
-export async function getAutopayTarget(userId: string, dryRun = false): Promise<AutopayTarget> {
-  const { paid, paymentCode } = await ensureCurrentMonthPaymentRecord(userId, dryRun);
+export async function getAutopayTarget(
+  userId: string,
+  dryRun = false,
+): Promise<AutopayTarget> {
+  const { paid, paymentCode } = await ensureCurrentMonthPaymentRecord(
+    userId,
+    dryRun,
+  );
   const record = await getRecord(CLAUDE_USERS_TABLE, userId);
   const payee = parseUserPayee(record);
   return {
@@ -1453,7 +1459,12 @@ export async function getAutopayTarget(userId: string, dryRun = false): Promise<
  * seat demotion, Payments/Users flags, admin "remove the seat" DM and a DM to the person.
  * @param reason - Human-readable summary of the failed attempts, included in the admin alert.
  */
-export async function deactivateForFailedAutopay(userId: string, reason: string, dryRun = false, skipSlack = dryRun): Promise<void> {
+export async function deactivateForFailedAutopay(
+  userId: string,
+  reason: string,
+  dryRun = false,
+  skipSlack = dryRun,
+): Promise<void> {
   const payee = await loadPayeeForUser(userId);
   const month = currentMonthLabel();
 
@@ -1464,8 +1475,13 @@ export async function deactivateForFailedAutopay(userId: string, reason: string,
   await ensureCurrentMonthPaymentRecord(userId, dryRun);
   const payment = await findPaymentForMonth(payee, month);
   if (!payment) {
-    if (!dryRun) throw new Error(`No ${month} Payments record for ${payee.label} to deactivate against.`);
-    console.log(`[billing] DRY RUN — would deactivate ${payee.label} after failed auto-pay`);
+    if (!dryRun)
+      throw new Error(
+        `No ${month} Payments record for ${payee.label} to deactivate against.`,
+      );
+    console.log(
+      `[billing] DRY RUN — would deactivate ${payee.label} after failed auto-pay`,
+    );
     return;
   }
   await deactivate(payee, payment, month, dryRun, skipSlack);
