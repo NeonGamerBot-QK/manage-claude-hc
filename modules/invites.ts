@@ -130,11 +130,14 @@ export async function createPendingInvite(invite: NewInvite): Promise<CreatedInv
             invite.slackId,
             `You've been invited to Hack Club's Claude. To get your seat, pay *$${amountUsd}* here:\n<${paymentUrl}|Donate here>\n*Have your own HCB org?* <${transferUrl}|Transfer here instead>\n${TRANSFER_CATEGORY_NOTE}\n\nKeep the payment message as-is — it contains your payment code (PAY-${paymentCode}). You'll get a DM once it's received.`
         );
+        // Follow-up message so the pay code stands out and is easy to copy.
+        await sendSlackDm(invite.slackId, `*:siren-real: :arrow_right: PAY-${paymentCode} :arrow_left: :siren-real:*`);
     } else {
         await sendSlackDm(
             ADMIN_SLACK_ID,
             `No Slack account was found for ${invite.email}, so I couldn't DM them. Forward them this payment link ($${amountUsd}, code PAY-${paymentCode}):\nDonate: ${paymentUrl}\nHCB transfer: ${transferUrl}\n${TRANSFER_CATEGORY_NOTE}`
         );
+        await sendSlackDm(ADMIN_SLACK_ID, `*:siren-real: :arrow_right: PAY-${paymentCode} :arrow_left: :siren-real:*`);
     }
 
     return { paymentCode, paymentUrl, amountUsd };

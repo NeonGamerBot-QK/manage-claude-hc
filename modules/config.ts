@@ -30,3 +30,11 @@ export const PREMIUM_SEAT_PRICE_USD = 40;
 // the weekly cycle can skip ahead. Slightly under 7 days so the weekly run, which lands at ~7 days
 // old, always clears it despite scheduling jitter. Late Two and deactivation follow on the next runs.
 export const LATE_ONE_AFTER_DAYS = 6;
+
+// The HCB org this bot polls for Claude charges/payments, and where member auto-pay sends money.
+export const HQ_ORG_SLUG = "hq-claude-clearinghouse";
+
+// Member auto-pay (see modules/autopay.ts): a pull that is declined or errors is retried no sooner
+// than this after the previous attempt, and the third failed pull in a month deactivates the person.
+export const AUTOPAY_MAX_FAILURES = 3;
+export const AUTOPAY_RETRY_GAP_MS = 24 * 60 * 60 * 1000;

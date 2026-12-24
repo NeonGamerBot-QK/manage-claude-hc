@@ -3,7 +3,7 @@ import { Eye, Menu, Moon, PanelLeft, Search, Sun } from "lucide-react";
 import type { CurrentUser } from "../../../types";
 import { usePersistedFlag } from "../../lib/hooks";
 import { Button } from "../ui/Button";
-import { Sidebar, NAV_GROUPS } from "./Sidebar";
+import { Sidebar, navGroupsFor } from "./Sidebar";
 
 interface AppShellProps {
     route: string;
@@ -27,7 +27,8 @@ export function AppShell({ route, search, onSearchChange, badges, user, children
         setDark(!dark);
     };
 
-    const currentItem = NAV_GROUPS.flatMap((group) => group.items).find((item) => item.route === route);
+    const isAdmin = user?.role === "admin";
+    const currentItem = navGroupsFor(user?.role).flatMap((group) => group.items).find((item) => item.route === route);
 
     return (
         <div className={`shell ${collapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`} onClick={() => mobileOpen && setMobileOpen(false)}>
@@ -41,14 +42,14 @@ export function AppShell({ route, search, onSearchChange, badges, user, children
                         {window.innerWidth <= 768 ? <Menu size={16} /> : <PanelLeft size={16} />}
                     </Button>
                     <nav className="crumbs" aria-label="Breadcrumb">
-                        <span>Claude Admin</span><span>/</span><strong>{currentItem?.label ?? "Not found"}</strong>
+                        <span>{isAdmin ? "Claude Admin" : "Claude"}</span><span>/</span><strong>{currentItem?.label ?? "Not found"}</strong>
                     </nav>
                     <div className="header-spacer" />
-                    <div className="search">
+                    {isAdmin && <div className="search">
                         <Search size={14} />
                         <input className="input" placeholder="Search users, codes, txns…" value={search} onChange={(event) => onSearchChange(event.target.value)} aria-label="Search" />
-                    </div>
-                    <a className="btn btn-outline btn-sm" href="#/preview" title="See the dashboard as a regular user sees it"><Eye size={14} /> View as user</a>
+                    </div>}
+                    {isAdmin && <a className="btn btn-outline btn-sm" href="#/preview" title="See the dashboard as a regular user sees it"><Eye size={14} /> View as user</a>}
                     <Button variant="ghost" size="icon-sm" aria-label="Toggle theme" onClick={toggleTheme}>
                         {dark ? <Sun size={16} /> : <Moon size={16} />}
                     </Button>

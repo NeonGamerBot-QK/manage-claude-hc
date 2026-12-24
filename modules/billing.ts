@@ -283,6 +283,15 @@ async function notify(
     return;
   }
   await sendSlackDm(payee.payingSlackId, message);
+  // Follow-up message so the pay code stands out and is easy to copy.
+  if (paymentCode) {
+    await sendSlackDm(payee.payingSlackId, buildPayCodeCallout(paymentCode));
+  }
+}
+
+/** Bold Slack callout that highlights the PAY- code (sent as its own message under the payment links). */
+export function buildPayCodeCallout(paymentCode: string): string {
+  return `*:siren-real: :arrow_right: PAY-${paymentCode} :arrow_left: :siren-real:*`;
 }
 
 /**
@@ -1403,4 +1412,61 @@ export async function ensureCurrentMonthPaymentRecord(
     `[billing] ${payee.label}: created ${month} payment record (${paymentCode})${detected ? `, already paid via ${detected.id}` : ""}`,
   );
   return { created: true, paid: Boolean(detected), paymentCode };
+}
+
+export interface AutopayTarget {
+  email: string;
+  slackId?: string;
+  /** Already deactivated: auto-pay must leave them alone. */
+  deactivated: boolean;
+  month: string;
+  /** This month is already paid, so nothing should be pulled. */
+  paid: boolean;
+  amountCents: number;
+  /** The bare code (no "PAY-" prefix) that goes in the transfer memo so payment detection matches it. */
+  paymentCode: string | undefined;
+}
+
+/**
+ * What an auto-pay run needs to know about one person this month. Makes sure the month's
+ * Payments record exists first (that is where the PAY- code comes from), without sending a DM.
+ * With dryRun it never creates the record, so `paymentCode` may be undefined.
+ */
+export async function getAutopayTarget(userId: string, dryRun = false): Promise<AutopayTarget> {
+  const { paid, paymentCode } = await ensureCurrentMonthPaymentRecord(userId, dryRun);
+  const record = await getRecord(CLAUDE_USERS_TABLE, userId);
+  const payee = parseUserPayee(record);
+  return {
+    email: payee.label,
+    slackId: payee.payingSlackId,
+    deactivated: Boolean(record.fields["account deactivated"]),
+    month: currentMonthLabel(),
+    paid,
+    amountCents: Math.round(payee.amountDueMonthly * 100),
+    paymentCode,
+  };
+}
+
+/**
+ * Deactivates someone whose auto-pay failed for the last time. DMs the admin about the failure
+ * *first* (so they hear about it even if a later step throws), then runs the normal deactivation:
+ * seat demotion, Payments/Users flags, admin "remove the seat" DM and a DM to the person.
+ * @param reason - Human-readable summary of the failed attempts, included in the admin alert.
+ */
+export async function deactivateForFailedAutopay(userId: string, reason: string, dryRun = false, skipSlack = dryRun): Promise<void> {
+  const payee = await loadPayeeForUser(userId);
+  const month = currentMonthLabel();
+
+  const alert = `🔁 Auto-pay from HCB failed for the third time for *${payee.label}* (${month}), so I'm deactivating them.\n${reason}`;
+  if (skipSlack) console.log(`[billing] DRY RUN — would DM admin:\n${alert}`);
+  else await sendSlackDm(ADMIN_SLACK_ID, alert);
+
+  await ensureCurrentMonthPaymentRecord(userId, dryRun);
+  const payment = await findPaymentForMonth(payee, month);
+  if (!payment) {
+    if (!dryRun) throw new Error(`No ${month} Payments record for ${payee.label} to deactivate against.`);
+    console.log(`[billing] DRY RUN — would deactivate ${payee.label} after failed auto-pay`);
+    return;
+  }
+  await deactivate(payee, payment, month, dryRun, skipSlack);
 }

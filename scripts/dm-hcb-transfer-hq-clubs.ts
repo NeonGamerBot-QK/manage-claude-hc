@@ -118,7 +118,10 @@ for (const recipient of recipients.values()) {
         continue;
     }
     try {
-        await slackClient.chat.postMessage({ channel: TEST_MODE ? testSlackId! : recipient.slackId, text: message });
+        const channel = TEST_MODE ? testSlackId! : recipient.slackId;
+        await slackClient.chat.postMessage({ channel, text: message });
+        // Follow-up message so the pay code stands out and is easy to copy.
+        await slackClient.chat.postMessage({ channel, text: `*:siren-real: :arrow_right: ${info.displayCode} :arrow_left: :siren-real:*` });
         console.log(`[sent] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo${TEST_MODE ? ` — previewed to ${TEST_EMAIL}` : ""}`);
     } catch (err) {
         console.error(`[error] ${recipient.email}:`, err);

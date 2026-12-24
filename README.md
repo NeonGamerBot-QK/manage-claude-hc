@@ -29,4 +29,12 @@ shadcn-admin-style UI for users, payments, invites, paying orgs and bot status. 
 
 ### Login (Hack Club Auth)
 
-Set `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` and (optionally) `HCA_REDIRECT_URI` (default `http://localhost:3100/oauth/callback`) in `.env`. Signing in only proves who you are — access is limited to the bot admin's Slack ID plus anyone in `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS` (comma-separated). `DASH_AUTH=off` disables the login for local hacking. Sessions are in memory and last 12 hours.
+Set `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` and (optionally) `HCA_REDIRECT_URI` (default `http://localhost:3100/oauth/callback`) in `.env`. Anyone with a Hack Club login can sign in. Admin pages are limited to anyone in `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS` (comma-separated); everyone else is a *member* and gets their own payment history, how to pay, funding stats, bot status and auto-pay (matched to their Claude user by Slack ID, then email). `DASH_AUTH=off` disables the login for local hacking. Sessions are in memory and last 12 hours.
+
+### Member auto-pay (own HCB login)
+
+Members connect their own HCB account on the **Auto-pay** page, pick one of their HCB orgs, and the bot transfers their seat price to `hq-claude-clearinghouse` as them each month (memo carries the `PAY-` code, so normal payment detection marks them paid). A declined/errored pull is retried after 24h; the **third failed pull in a month DMs neon and deactivates the seat**. At most one successful pull is made per person per month.
+
+Env: `HCB_CLIENT_ID` (+ `HCB_CLIENT_SECRET`), `AUTOPAY_ENCRYPTION_KEY` (any long random string; encrypts members' HCB tokens at rest), optional `HCB_DASH_REDIRECT_URI` (default `http://localhost:3100/hcb/callback` — **must be registered on the HCB OAuth app**) and `AUTOPAY_DB_PATH` (default `autopay.sqlite`). Without the key/client, the page shows "not set up". `DRY_RUN` logs pulls instead of making them.
+
+**Try auto-pay without HCB:** `DASH_DEMO=1 DASH_AUTH=off DASH_DEMO_AS=linus@hackclub.com bun dashboard/server.ts` signs you in as a demo member with a fake Auto-pay (add `DASH_DEMO_ROLE=admin` for the admin view). "Demo Robotics Club" settles; "Demo Hackathon" has too little balance and records a declined attempt.

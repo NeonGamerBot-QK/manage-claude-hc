@@ -4,6 +4,7 @@ import { checkPendingInvites, describeInvite } from "./modules/invites";
 import { ensureBillingStateFile, isBillingRunDue, recordBillingRun } from "./modules/billingSchedule";
 import { startSlackApp } from "./modules/slackApp";
 import { status } from "./modules/status";
+import { createAutopayStoreFromEnv, createDefaultDeps, runAutopayCycle } from "./modules/autopay";
 import { TEST_MODE, TEST_EMAIL, DRY_RUN, SKIP_SLACK, POLL_INTERVAL_MS, BILLING_CHECK_INTERVAL_MS } from "./modules/config";
 
 console.log("I AM ON, I AM CLAUDEEE");
@@ -94,6 +95,18 @@ async function runBillingIfDue(): Promise<void> {
     await runDailyChecks();
 }
 
+/** Pulls each opted-in member's seat price from their own HCB org (see modules/autopay.ts). */
+const autopayStore = createAutopayStoreFromEnv();
+const autopayDeps = autopayStore ? await createDefaultDeps(autopayStore) : undefined;
+async function runAutopay(): Promise<void> {
+    if (!autopayDeps) return;
+    try {
+        await runAutopayCycle(autopayDeps, DRY_RUN);
+    } catch (err) {
+        console.error("[autopay] cycle error:", err);
+    }
+}
+
 // Slack app connects first — modules/slack.ts routes DMs and lookups through its client,
 // so anything triggered by the initial runs below needs the connection already up.
 await startSlackApp();
@@ -109,3 +122,7 @@ await pollPendingInvites();
 setInterval(pollHqTransactions, POLL_INTERVAL_MS);
 setInterval(pollPendingInvites, POLL_INTERVAL_MS);
 setInterval(runBillingIfDue, BILLING_CHECK_INTERVAL_MS);
+// Auto-pay runs often (it only acts when a pull is due or a pending transfer needs checking) so a
+// declined transfer is noticed promptly; retries are spaced by AUTOPAY_RETRY_GAP_MS regardless.
+await runAutopay();
+setInterval(runAutopay, BILLING_CHECK_INTERVAL_MS);

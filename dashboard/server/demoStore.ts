@@ -1,7 +1,7 @@
 import type {
-    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
+    BotStatus, DashboardStore, Identity, InviteRow, NewInviteInput, OrgRow, Overview, OverviewStats, PaymentInstructions, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
 } from "../types";
-import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState } from "./derive";
+import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState, matchIdentity } from "./derive";
 
 const DEMO_SLACK_MEMBERS: SlackUserMatch[] = [
     { id: "U0DEMO001", name: "Joaquin Schere", displayName: "guac", email: "joaquin@example.com" },
@@ -143,6 +143,27 @@ export class DemoStore implements DashboardStore {
         return buildPersonView(this.toUserRow(user), this.payments);
     }
 
+    async findUserId(identity: Identity): Promise<string | undefined> {
+        return matchIdentity(this.users, identity);
+    }
+
+    async getPublicStats(): Promise<OverviewStats> {
+        return (await this.getOverview()).stats;
+    }
+
+    async getPaymentInstructions(userId: string): Promise<PaymentInstructions | undefined> {
+        const user = this.users.find((candidate) => candidate.id === userId);
+        const payment = this.currentPaymentFor(userId);
+        if (!user || !payment || payment.paid || !payment.code) return undefined;
+        const code = `PAY-${payment.code}`;
+        const amountUsd = user.premium ? PREMIUM_SEAT_PRICE_USD : SEAT_PRICE_USD;
+        return {
+            amountUsd, code,
+            donationUrl: `https://hcb.hackclub.com/donations/start/hq-claude-clearinghouse?amount=${amountUsd * 100}&message=${code}`,
+            transferUrl: `https://hcb.hackclub.com/disbursements/new?amount=${amountUsd * 100}&message=${code}&transfer_type=payment`,
+        };
+    }
+
     async updateUser(id: string, patch: UserPatch): Promise<UserRow> {
         const user = this.users.find((candidate) => candidate.id === id);
         if (!user) throw new Error(`No Claude user with id ${id}.`);
@@ -185,7 +206,7 @@ export class DemoStore implements DashboardStore {
         const amountUsd = input.premium ? PREMIUM_SEAT_PRICE_USD : SEAT_PRICE_USD;
         const code = `INV${1000 + Math.floor(Math.random() * 9000)}`;
         this.invites.push({
-            paymentRecordId: `inv${Date.now()}`, userId: `usrinv${Date.now()}`, code, email: input.email, slackId: undefined,
+            paymentRecordId: `inv${Date.now()}`, userId: `usrinv${Date.now()}`, code, email: input.email, slackId: input.slackId,
             premium: input.premium, orgName: this.orgName(input.orgId), amountUsd, createdAt: new Date().toISOString(),
         });
         return { paymentCode: code, amountUsd };

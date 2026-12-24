@@ -1,4 +1,4 @@
-import type { BillingState, MonthSummary, Overview, OverviewStats, PaymentRow, PersonView, UserRow } from "../types";
+import type { BillingState, Identity, MonthSummary, Overview, OverviewStats, PaymentRow, PersonView, UserRow } from "../types";
 
 /** "September 2026" -> timestamp, so month labels sort chronologically (Payments has no real date field). */
 export function monthSortKey(month: string): number {
@@ -88,4 +88,17 @@ export function buildPersonView(user: UserRow, payments: PaymentRow[]): PersonVi
         .slice(0, PERSON_VIEW_MONTHS)
         .map(({ id, month, paid, paymentDate, txnId, lateOne, lateTwo, demoted, code }) => ({ id, month, paid, paymentDate, txnId, lateOne, lateTwo, demoted, code }));
     return { userId: user.id, email: user.email, amountDueMonthly: user.monthlyUsd, deactivated: user.deactivated, entries };
+}
+
+/**
+ * Finds the Claude user a signed-in identity belongs to. Slack ID wins over email, because the
+ * Slack bot keys everything on it; email is the fallback for people whose Slack ID isn't filled in.
+ */
+export function matchIdentity(users: { id: string; slackId?: string; email?: string }[], identity: Identity): string | undefined {
+    if (identity.slackId) {
+        const bySlack = users.find((user) => user.slackId === identity.slackId);
+        if (bySlack) return bySlack.id;
+    }
+    const email = identity.email?.trim().toLowerCase();
+    return email ? users.find((user) => user.email?.trim().toLowerCase() === email)?.id : undefined;
 }

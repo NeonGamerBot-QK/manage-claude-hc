@@ -1,5 +1,5 @@
 import type {
-    BotStatus, CurrentUser, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
+    AutopayConfigInput, AutopayStatus, BotStatus, CurrentUser, HcbOrgOption, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, OverviewStats, PersonView, PublicStatus, SelfView, SlackUserMatch, UserPatch, UserRow,
 } from "../../types";
 
 /** Sends a JSON request and returns the parsed body, throwing the server's error message on failure. */
@@ -25,6 +25,13 @@ const send = (method: string, body?: unknown): RequestInit => ({ method, body: b
 export const api = {
     me: () => request<CurrentUser>("/api/me"),
     logout: () => fetch("/logout", { method: "POST" }),
+    self: () => request<SelfView>("/api/self"),
+    stats: () => request<OverviewStats>("/api/stats"),
+    publicStatus: () => request<PublicStatus>("/api/public-status"),
+    autopay: () => request<AutopayStatus>("/api/autopay"),
+    autopayOrgs: () => request<HcbOrgOption[]>("/api/autopay/orgs"),
+    saveAutopay: (input: AutopayConfigInput) => request<AutopayStatus>("/api/autopay", send("PUT", input)),
+    disconnectAutopay: () => request<void>("/api/autopay", send("DELETE")),
     overview: () => request<Overview>("/api/overview"),
     status: () => request<BotStatus>("/api/status"),
     orgs: () => request<OrgRow[]>("/api/orgs"),

@@ -64,13 +64,14 @@ export async function saveCreds(creds: HcbCreds): Promise<void> {
     await writeStoredTokens(creds);
 }
 
-/** The URL an admin opens to approve the bot's access to HCB. */
-export function buildAuthorizeUrl(clientId: string): string {
+/** The URL someone opens to approve access to HCB. Defaults to the admin's copy-the-code redirect. */
+export function buildAuthorizeUrl(clientId: string, redirectUri = HCB_REDIRECT_URI, state?: string): string {
     const params = new URLSearchParams({
         client_id: clientId,
-        redirect_uri: HCB_REDIRECT_URI,
+        redirect_uri: redirectUri,
         response_type: "code",
         scope: HCB_SCOPE,
+        ...(state ? { state } : {}),
     });
     return `${HCB_BASE}/oauth/authorize?${params}`;
 }
@@ -99,13 +100,14 @@ export async function refreshCreds(creds: HcbCreds): Promise<HcbCreds> {
 /** Exchanges the one-time `code` from the authorize redirect for a fresh token pair. */
 export async function exchangeAuthCode(
     code: string,
-    client: { clientId: string; clientSecret?: string }
+    client: { clientId: string; clientSecret?: string },
+    redirectUri = HCB_REDIRECT_URI
 ): Promise<{ creds: HcbCreds; expiresInSeconds: number }> {
     const tokens = await requestTokens({
         grant_type: "authorization_code",
         code,
         client_id: client.clientId,
-        redirect_uri: HCB_REDIRECT_URI,
+        redirect_uri: redirectUri,
         ...(client.clientSecret ? { client_secret: client.clientSecret } : {}),
     });
     return {

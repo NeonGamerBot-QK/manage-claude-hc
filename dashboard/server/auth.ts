@@ -3,10 +3,9 @@
  *
  * Flow: /login -> auth.hackclub.com/oauth/authorize -> /oauth/callback (state checked, code
  * exchanged, userinfo fetched) -> in-memory session behind an HttpOnly cookie. Signing in with
- * Hack Club Auth only proves who someone is; the allowlist decides whether they may administer.
+ * Hack Club Auth only proves who someone is; the allowlist decides whether they are an admin
+ * (everyone else signs in as a member with access to their own billing pages only).
  */
-import { ADMIN_SLACK_ID } from "../../modules/config";
-
 const AUTH_BASE = "https://auth.hackclub.com";
 // Exactly the scopes the Hack Club Auth app is registered for; asking for more is rejected as invalid_scope.
 const SCOPES = "email profile slack_id";
@@ -20,6 +19,8 @@ export interface SessionUser {
     name?: string;
     email?: string;
     slackId?: string;
+    /** Set at sign-in: admins get the full dashboard, everyone else the member pages. */
+    role: "admin" | "member";
 }
 
 export interface AuthConfig {
@@ -42,13 +43,13 @@ export function loadAuthConfig(env: Record<string, string | undefined> = process
         clientId: HCA_CLIENT_ID,
         clientSecret: HCA_CLIENT_SECRET,
         redirectUri: env.HCA_REDIRECT_URI ?? "http://localhost:3100/oauth/callback",
-        allowedSlackIds: new Set([ADMIN_SLACK_ID, ...splitList(env.DASH_ADMIN_SLACK_IDS)]),
+        allowedSlackIds: new Set(splitList(env.DASH_ADMIN_SLACK_IDS)),
         allowedEmails: new Set(splitList(env.DASH_ADMIN_EMAILS).map((email) => email.toLowerCase())),
     };
 }
 
 /** True if this Hack Club Auth user is on the admin allowlist (by Slack ID or email). */
-export function isAllowedAdmin(user: SessionUser, config: Pick<AuthConfig, "allowedSlackIds" | "allowedEmails">): boolean {
+export function isAllowedAdmin(user: Omit<SessionUser, "role">, config: Pick<AuthConfig, "allowedSlackIds" | "allowedEmails">): boolean {
     if (user.slackId && config.allowedSlackIds.has(user.slackId)) return true;
     return Boolean(user.email && config.allowedEmails.has(user.email.toLowerCase()));
 }
@@ -63,24 +64,24 @@ export function parseCookies(header: string | null): Record<string, string> {
     return cookies;
 }
 
-function buildCookie(name: string, value: string, maxAgeSeconds: number, secure: boolean): string {
+export function buildCookie(name: string, value: string, maxAgeSeconds: number, secure: boolean): string {
     return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? "; Secure" : ""}`;
 }
 
-function randomToken(): string {
+export function randomToken(): string {
     return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 }
 
 /** Constant-time string comparison, so a state check can't leak through timing. */
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
     if (a.length !== b.length) return false;
     let difference = 0;
     for (let index = 0; index < a.length; index++) difference |= a.charCodeAt(index) ^ b.charCodeAt(index);
     return difference === 0;
 }
 
-function page(message: string, status: number): Response {
-    const body = `<!doctype html><meta charset="utf-8"><title>Sign in</title><body style="font-family:system-ui;max-width:28rem;margin:6rem auto;padding:0 1rem"><h1>Claude Admin</h1><p>${message}</p><p><a href="/login">Try signing in again</a></p>`;
+export function page(message: string, status: number, retryHref = "/login", retryLabel = "Try signing in again"): Response {
+    const body = `<!doctype html><meta charset="utf-8"><title>Sign in</title><body style="font-family:system-ui;max-width:28rem;margin:6rem auto;padding:0 1rem"><h1>Claude</h1><p>${message}</p><p><a href="${retryHref}">${retryLabel}</a></p>`;
     return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
@@ -96,7 +97,7 @@ async function requestToken(config: AuthConfig, code: string): Promise<{ access_
 }
 
 /** Loads the signed-in person from /api/v1/me (works without the `openid` scope). */
-async function fetchIdentity(accessToken: string): Promise<SessionUser | undefined> {
+async function fetchIdentity(accessToken: string): Promise<Omit<SessionUser, "role"> | undefined> {
     const response = await fetch(`${AUTH_BASE}/api/v1/me`, { headers: { Authorization: `Bearer ${accessToken}` } });
     if (!response.ok) return undefined;
     const { identity } = (await response.json()) as {
@@ -108,7 +109,7 @@ async function fetchIdentity(accessToken: string): Promise<SessionUser | undefin
 }
 
 /** OIDC userinfo, used only if /api/v1/me didn't answer. Needs the `openid` scope. */
-async function fetchUserinfo(accessToken: string): Promise<SessionUser> {
+async function fetchUserinfo(accessToken: string): Promise<Omit<SessionUser, "role">> {
     const response = await fetch(`${AUTH_BASE}/oauth/userinfo`, { headers: { Authorization: `Bearer ${accessToken}` } });
     if (!response.ok) throw new Error(`Could not read the profile from Hack Club Auth (userinfo ${response.status}).`);
     const claims = (await response.json()) as { sub?: string; name?: string; email?: string; slack_id?: string };
@@ -116,7 +117,7 @@ async function fetchUserinfo(accessToken: string): Promise<SessionUser> {
     return { id: claims.sub, name: claims.name, email: claims.email, slackId: claims.slack_id };
 }
 
-async function fetchUser(accessToken: string): Promise<SessionUser> {
+async function fetchUser(accessToken: string): Promise<Omit<SessionUser, "role">> {
     return (await fetchIdentity(accessToken)) ?? fetchUserinfo(accessToken);
 }
 
@@ -159,11 +160,9 @@ export class Authenticator {
         if (!code) return page("Missing authorization code.", 400);
 
         try {
-            const user = await fetchUser((await requestToken(this.config, code)).access_token);
-            if (!isAllowedAdmin(user, this.config)) {
-                console.warn(`[dashboard] refused login for ${user.email ?? user.id} (slack ${user.slackId ?? "none"}) — not on the admin allowlist`);
-                return page("You're signed in to Hack Club, but you're not on this dashboard's admin list.", 403);
-            }
+            const identity = await fetchUser((await requestToken(this.config, code)).access_token);
+            // Anyone with a Hack Club login may sign in; only the allowlist gets admin powers.
+            const user: SessionUser = { ...identity, role: isAllowedAdmin(identity, this.config) ? "admin" : "member" };
             const token = randomToken();
             this.sessions.set(token, { user, expiresAt: Date.now() + SESSION_TTL_MS });
             const headers = new Headers({ Location: "/" });

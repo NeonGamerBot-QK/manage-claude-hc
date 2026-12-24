@@ -126,3 +126,81 @@ describe("Slack user search", () => {
     });
     test("rejects overlong queries", () => expect(() => parseSlackQuery("x".repeat(101))).toThrow(ValidationError));
 });
+
+describe("members vs admins", () => {
+    const member = { id: "hca1", email: "Linus@hackclub.com", role: "member" as const };
+    const get = (routes: ReturnType<typeof createApiRoutes>, path: keyof ReturnType<typeof createApiRoutes>) => call(routes, path, "GET");
+
+    test("members are refused every admin route but may read their own pages", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => member);
+        for (const path of ["/api/overview", "/api/users", "/api/payments", "/api/invites", "/api/orgs", "/api/status"] as const) {
+            expect((await get(routes, path)).status).toBe(403);
+        }
+        expect((await call(routes, "/api/users/:id", "PATCH", { id: "usr1" }, { premium: true })).status).toBe(403);
+        expect((await call(routes, "/api/preview/:id", "GET", { id: "usr2" })).status).toBe(403);
+        for (const path of ["/api/me", "/api/self", "/api/stats", "/api/public-status", "/api/autopay"] as const) {
+            expect((await get(routes, path)).status).toBe(200);
+        }
+    });
+
+    test("/api/self returns only the caller's own history, matched by email (case-insensitive)", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => member);
+        const view = (await (await get(routes, "/api/self")).json()) as { linked: boolean; person: { email: string; entries: object[] } };
+        expect(view.linked).toBe(true);
+        expect(view.person.email).toBe("linus@hackclub.com");
+        expect(view.person.entries.length).toBeGreaterThan(0);
+    });
+
+    test("a login that matches no Claude user is reported as unlinked, not as someone else", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => ({ id: "x", email: "nobody@example.com", role: "member" }));
+        expect(((await (await get(routes, "/api/self")).json()) as { linked: boolean }).linked).toBe(false);
+    });
+
+    test("Slack ID beats email when both could match", async () => {
+        const store = new DemoStore();
+        // usr0 has Slack ID U000ABCD; the email belongs to usr1.
+        expect(await store.findUserId({ slackId: "U000ABCD", email: "linus@hackclub.com" })).toBe("usr0");
+        expect(await store.findUserId({ slackId: "UNOPE", email: "linus@hackclub.com" })).toBe("usr1");
+    });
+
+    test("public stats carry no emails or per-person details", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => member);
+        const text = await (await get(routes, "/api/stats")).text();
+        expect(text).not.toContain("@");
+        expect(text).toContain("seatsPaid");
+    });
+
+    test("public status hides the configuration table", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => member);
+        expect(Object.keys((await (await get(routes, "/api/public-status")).json()) as object)).not.toContain("config");
+    });
+
+    test("auto-pay reports unavailable (not an error) when the server isn't configured", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => member);
+        expect(((await (await get(routes, "/api/autopay")).json()) as { available: boolean }).available).toBe(false);
+        expect((await call(routes, "/api/autopay", "PUT", {}, { sourceOrgId: "org_abc", enabled: true })).status).toBe(400);
+    });
+
+    test("auto-pay routes act on the caller's own record and validate input", async () => {
+        const saved: unknown[] = [];
+        const service = {
+            getStatus: async (userId: string) => ({ available: true, connected: true, enabled: false, needsReconnect: false, failuresThisMonth: 0, maxFailures: 3, attempts: [], sourceOrgId: userId }),
+            listOrgs: async () => [],
+            configure: async (userId: string, input: unknown) => { saved.push([userId, input]); return service.getStatus(userId); },
+            disconnect: async () => {},
+        };
+        const routes = createApiRoutes(new DemoStore(), () => member, service);
+        expect((await call(routes, "/api/autopay", "PUT", {}, { sourceOrgId: "org_abc", enabled: true })).status).toBe(200);
+        expect(saved).toEqual([["usr1", { sourceOrgId: "org_abc", enabled: true }]]);
+        expect((await call(routes, "/api/autopay", "PUT", {}, { sourceOrgId: "../etc", enabled: true })).status).toBe(400);
+        expect((await call(routes, "/api/autopay", "PUT", {}, { sourceOrgId: "org_abc" })).status).toBe(400);
+        expect((await call(routes, "/api/autopay", "PUT", {}, { sourceOrgId: "org_abc", enabled: true }, "https://evil.example")).status).toBe(403);
+    });
+
+    test("an unlinked member can't configure auto-pay", async () => {
+        const routes = createApiRoutes(new DemoStore(), () => ({ id: "x", email: "nobody@example.com", role: "member" }), {
+            getStatus: async () => { throw new Error("should not be reached"); }, listOrgs: async () => [], configure: async () => { throw new Error("nope"); }, disconnect: async () => {},
+        });
+        expect((await get(routes, "/api/autopay")).status).toBe(400);
+    });
+});

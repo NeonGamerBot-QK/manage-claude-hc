@@ -6,9 +6,9 @@ import {
     BILLING_INTERVAL_MS, DRY_RUN, LATE_ONE_AFTER_DAYS, PREMIUM_SEAT_PRICE_USD, SEAT_PRICE_USD, SKIP_SLACK, TEST_MODE,
 } from "../../modules/config";
 import type {
-    BotStatus, DashboardStore, InviteRow, NewInviteInput, OrgRow, Overview, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
+    BotStatus, DashboardStore, Identity, InviteRow, NewInviteInput, OrgRow, Overview, OverviewStats, PaymentInstructions, PaymentPatch, PaymentRow, PersonView, SlackUserMatch, UserPatch, UserRow,
 } from "../types";
-import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState, monthSortKey } from "./derive";
+import { buildOverview, buildPersonView, currentMonthLabel, deriveBillingState, matchIdentity, monthSortKey } from "./derive";
 
 type AirtableRecord = Airtable.Record<Airtable.FieldSet>;
 
@@ -199,6 +199,25 @@ export class AirtableStore implements DashboardStore {
         return buildPersonView(toUserRow(record, orgNames, currentPayments), monthly);
     }
 
+    async findUserId(identity: Identity): Promise<string | undefined> {
+        const { users } = await this.loadRows();
+        return matchIdentity(users.map((user) => ({ id: user.id, slackId: user.fields["Slack ID"] as string | undefined, email: user.fields["Email"] as string | undefined })), identity);
+    }
+
+    async getPublicStats(): Promise<OverviewStats> {
+        return (await this.getOverview()).stats;
+    }
+
+    async getPaymentInstructions(userId: string): Promise<PaymentInstructions | undefined> {
+        const { currentPayments } = await this.loadRows();
+        const payment = currentPayments.get(userId);
+        if (!payment || payment.paid || !payment.code) return undefined;
+        // Same code and links the bot's own payment DMs use, so a payment made through them is detected automatically.
+        const { getUserPaymentInfo } = await import("../../modules/billing");
+        const info = await getUserPaymentInfo(userId);
+        return { amountUsd: info.amountDueMonthly, code: info.displayCode, donationUrl: info.donationUrl, transferUrl: info.transferUrl };
+    }
+
     async updateUser(id: string, patch: UserPatch): Promise<UserRow> {
         const fields: Airtable.FieldSet = {};
         if (patch.premium !== undefined) fields["premium"] = patch.premium;
@@ -279,7 +298,8 @@ export class AirtableStore implements DashboardStore {
         const org = orgs.find((candidate) => candidate.id === input.orgId);
         if (!org) throw new Error(`No paying org with id ${input.orgId}.`);
 
-        const slackId = await lookupSlackIdByEmail(input.email).catch(() => undefined);
+        // Prefer the Slack ID the admin picked; only guess from the email when none was given.
+        const slackId = input.slackId ?? (await lookupSlackIdByEmail(input.email).catch(() => undefined));
         const created = await createPendingInvite({
             email: input.email,
             slackId,
@@ -322,7 +342,12 @@ export class AirtableStore implements DashboardStore {
 
     async getStatus(): Promise<BotStatus> {
         const lastRun = await readLastBillingRun();
+        const { status: runtime } = await import("../../modules/status");
         return {
+            lastPollAt: runtime.lastPollAt?.toISOString(),
+            lastPollError: runtime.lastPollError,
+            lastDailyCheckAt: runtime.lastDailyCheckAt?.toISOString(),
+            lastDailyCheckError: runtime.lastDailyCheckError,
             mode: describeMode(),
             dataSource: "airtable",
             startedAt: startedAt.toISOString(),

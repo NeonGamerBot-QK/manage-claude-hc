@@ -1,10 +1,17 @@
-import type { DashboardStore, NewInviteInput, PaymentPatch, UserPatch } from "../types";
+import { AUTOPAY_MAX_FAILURES } from "../../modules/config";
+import type { AutopayConfigInput, AutopayService, AutopayStatus, CurrentUser, DashboardStore, NewInviteInput, PaymentPatch, PublicStatus, SelfView, UserPatch } from "../types";
 import type { SessionUser } from "./auth";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SLACK_ID_PATTERN = /^[UW][A-Z0-9]+$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const RECORD_ID_PATTERN = /^[A-Za-z0-9_-]{3,40}$/;
+const HCB_ORG_ID_PATTERN = /^[A-Za-z0-9_-]{3,60}$/;
+
+/** Shown when the server has no HCB client / encryption key, so the page can say so instead of erroring. */
+const UNAVAILABLE_AUTOPAY: AutopayStatus = {
+    available: false, connected: false, enabled: false, needsReconnect: false, failuresThisMonth: 0, maxFailures: AUTOPAY_MAX_FAILURES, attempts: [],
+};
 
 /** Thrown for bad client input; the router turns it into a 400 instead of a 500. */
 export class ValidationError extends Error {}
@@ -68,6 +75,14 @@ export function parsePaymentPatch(body: Record<string, unknown>): PaymentPatch {
     return patch;
 }
 
+/** Validates the member's auto-pay choice: which HCB org to pull from, and whether it is switched on. */
+export function parseAutopayConfig(body: Record<string, unknown>): AutopayConfigInput {
+    const sourceOrgId = optionalString(body, "sourceOrgId", HCB_ORG_ID_PATTERN, "must be an HCB organization id");
+    const enabled = optionalBoolean(body, "enabled");
+    if (!sourceOrgId || enabled === undefined) throw new ValidationError('"sourceOrgId" and "enabled" are required.');
+    return { sourceOrgId, enabled };
+}
+
 const MAX_SLACK_QUERY_LENGTH = 100;
 
 /** Trims and bounds a Slack search query. An empty query is fine and simply returns no matches. */
@@ -82,7 +97,8 @@ export function parseNewInvite(body: Record<string, unknown>): NewInviteInput {
     const email = optionalString(body, "email", EMAIL_PATTERN, "must be a valid email address");
     const orgId = optionalString(body, "orgId", RECORD_ID_PATTERN, "must be a paying org id");
     if (!email || !orgId) throw new ValidationError('"email" and "orgId" are required.');
-    return { email, orgId, premium: optionalBoolean(body, "premium") ?? false };
+    const slackId = optionalString(body, "slackId", SLACK_ID_PATTERN, "must look like a Slack ID (e.g. U01ABC2DEF3)");
+    return { email, slackId, orgId, premium: optionalBoolean(body, "premium") ?? false };
 }
 
 /**
@@ -99,19 +115,31 @@ export function isSameOrigin(request: Request): boolean {
     }
 }
 
+const LOCAL_ADMIN: SessionUser = { id: "local", name: "Local admin", role: "admin" };
+
 /**
  * Builds the `/api/*` route table, bound to one store. When `getUser` is given, every route
- * requires a signed-in user (401 otherwise); without it the API is open (auth disabled).
+ * requires a signed-in user (401 otherwise); without it the API is open and everyone is the local
+ * admin (auth disabled). Admin routes need `role: "admin"` (403 for members); the self-service
+ * routes are open to any signed-in member and only ever touch that member's own records.
+ * `autopay` is the member auto-pull service, or undefined when it isn't configured.
  */
-export function createApiRoutes(store: DashboardStore, getUser?: (request: Request) => SessionUser | undefined) {
-    /** Wraps a handler so thrown errors become JSON responses and cross-origin writes are refused. */
-    const handle = (action: (request: Request & { params: Record<string, string> }) => Promise<unknown>, successStatus = 200) =>
-        async (request: Request & { params: Record<string, string> }): Promise<Response> => {
-            if (getUser && !getUser(request)) return json({ error: "Not signed in." }, 401);
+export function createApiRoutes(store: DashboardStore, getUser?: (request: Request) => SessionUser | undefined, autopay?: AutopayService) {
+    type ApiRequest = Request & { params: Record<string, string> };
+
+    /**
+     * Wraps a handler so thrown errors become JSON responses, cross-origin writes are refused and
+     * the caller's role is checked. `access: "member"` lets any signed-in user through.
+     */
+    const handle = (action: (request: ApiRequest, user: SessionUser) => Promise<unknown>, options: { access?: "admin" | "member"; successStatus?: number } = {}) =>
+        async (request: ApiRequest): Promise<Response> => {
+            const user = getUser ? getUser(request) : LOCAL_ADMIN;
+            if (!user) return json({ error: "Not signed in." }, 401);
+            if ((options.access ?? "admin") === "admin" && user.role !== "admin") return json({ error: "Admins only." }, 403);
             if (request.method !== "GET" && !isSameOrigin(request)) return json({ error: "Cross-origin request refused." }, 403);
             try {
-                const result = await action(request);
-                return result === undefined ? new Response(null, { status: 204 }) : json(result, successStatus);
+                const result = await action(request, user);
+                return result === undefined ? new Response(null, { status: 204 }) : json(result, options.successStatus ?? 200);
             } catch (error) {
                 if (error instanceof ValidationError) return json({ error: error.message }, 400);
                 const message = error instanceof Error ? error.message : String(error);
@@ -119,9 +147,39 @@ export function createApiRoutes(store: DashboardStore, getUser?: (request: Reque
                 return json({ error: message }, 500);
             }
         };
+    const member = { access: "member" } as const;
+
+    /** The signed-in member's own Claude user id, or a readable error if no record matches their login. */
+    const requireOwnUserId = async (user: SessionUser): Promise<string> => {
+        const userId = await store.findUserId({ email: user.email, slackId: user.slackId });
+        if (!userId) throw new ValidationError("No Claude account is linked to your login. Ask neon to add you, or to set your Slack ID.");
+        return userId;
+    };
+    const requireAutopay = (): AutopayService => {
+        if (!autopay) throw new ValidationError("Auto-pay isn't set up on this server.");
+        return autopay;
+    };
 
     return {
-        "/api/me": { GET: handle(async (request) => getUser?.(request) ?? { id: "local", name: "Local admin" }) },
+        "/api/me": { GET: handle(async (_request, user): Promise<CurrentUser> => ({ id: user.id, name: user.name, email: user.email, slackId: user.slackId, role: user.role }), member) },
+        // Member (self-service) routes: the same things the Slack Home tab offers, plus auto-pay.
+        "/api/self": {
+            GET: handle(async (_request, user): Promise<SelfView> => {
+                const userId = await store.findUserId({ email: user.email, slackId: user.slackId });
+                if (!userId) return { linked: false };
+                const [person, payInstructions] = await Promise.all([store.getPersonView(userId), store.getPaymentInstructions(userId).catch(() => undefined)]);
+                return { linked: true, person, payInstructions };
+            }, member),
+        },
+        "/api/stats": { GET: handle(() => store.getPublicStats(), member) },
+        "/api/public-status": { GET: handle(async (): Promise<PublicStatus> => { const { config: _config, ...status } = await store.getStatus(); return status; }, member) },
+        "/api/autopay": {
+            GET: handle(async (_request, user) => (autopay ? autopay.getStatus(await requireOwnUserId(user)) : UNAVAILABLE_AUTOPAY), member),
+            PUT: handle(async (request, user) => requireAutopay().configure(await requireOwnUserId(user), parseAutopayConfig(await readJsonObject(request))), member),
+            DELETE: handle(async (_request, user) => requireAutopay().disconnect(await requireOwnUserId(user)), member),
+        },
+        "/api/autopay/orgs": { GET: handle(async (_request, user) => requireAutopay().listOrgs(await requireOwnUserId(user)), member) },
+        // Admin routes.
         "/api/overview": { GET: handle(() => store.getOverview()) },
         "/api/status": { GET: handle(() => store.getStatus()) },
         "/api/orgs": { GET: handle(() => store.listOrgs()) },
@@ -138,7 +196,7 @@ export function createApiRoutes(store: DashboardStore, getUser?: (request: Reque
         },
         "/api/invites": {
             GET: handle(() => store.listInvites()),
-            POST: handle(async (request) => store.createInvite(parseNewInvite(await readJsonObject(request))), 201),
+            POST: handle(async (request) => store.createInvite(parseNewInvite(await readJsonObject(request))), { successStatus: 201 }),
         },
         "/api/invites/:id": {
             DELETE: handle(async (request) => store.cancelInvite(requireRecordId(request.params.id))),

@@ -43,3 +43,6 @@ billing-state.json
 
 # legacy HCB OAuth tokens (live secrets) — migrated to Airtable, delete this file
 creds.json
+
+# member auto-pay store (encrypted HCB tokens)
+autopay.sqlite*

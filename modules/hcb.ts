@@ -1,7 +1,7 @@
 import { search, select, input } from "@inquirer/prompts";
 import { rateLimit } from "./ratelimit";
 import { sendSlackDm } from "./slack";
-import { ADMIN_SLACK_ID, SKIP_SLACK } from "./config";
+import { ADMIN_SLACK_ID, HQ_ORG_SLUG, SKIP_SLACK } from "./config";
 import { HCB_BASE, buildAuthorizeUrl, getHcbClient, loadCreds, refreshCreds, saveCreds } from "./hcbCreds";
 import type { HcbCreds } from "./hcbCreds";
 
@@ -18,7 +18,6 @@ import type { HcbCreds } from "./hcbCreds";
 // pair back to Airtable. If that fails too (refresh token revoked/expired), the admin gets
 // a Slack DM with a fresh OAuth link.
 const PAGE_LIMIT = 100; // v4's cursor pagination caps `limit` at 100 per page
-const HQ_ORG_SLUG = "hq-claude-clearinghouse"; // the HCB org this bot polls for Claude charges/payments
 const AUTH_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // don't re-DM the admin on every failing poll
 
 let creds: HcbCreds | undefined;

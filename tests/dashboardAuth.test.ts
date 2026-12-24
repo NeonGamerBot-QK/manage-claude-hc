@@ -8,7 +8,7 @@ const config = loadAuthConfig({ HCA_CLIENT_ID: "id", HCA_CLIENT_SECRET: "secret"
 
 describe("config and allowlist", () => {
     test("is disabled without a client id and secret", () => expect(loadAuthConfig({})).toBeUndefined());
-    test("always allows the bot admin's Slack ID", () => expect(isAllowedAdmin({ id: "x", slackId: ADMIN_SLACK_ID }, config)).toBe(true));
+    test("does not make the bot admin's Slack ID a dashboard admin unless listed", () => expect(isAllowedAdmin({ id: "x", slackId: ADMIN_SLACK_ID }, config)).toBe(false));
     test("allows listed Slack IDs and emails (case-insensitive)", () => {
         expect(isAllowedAdmin({ id: "x", slackId: "U2" }, config)).toBe(true);
         expect(isAllowedAdmin({ id: "x", email: "boss@example.com" }, config)).toBe(true);
@@ -49,7 +49,7 @@ describe("API guard", () => {
     test("returns 401 without a session and serves requests when a user is present", async () => {
         const store = new DemoStore();
         const locked = createApiRoutes(store, () => undefined);
-        const unlocked = createApiRoutes(store, () => ({ id: "u", email: "a@b.co" }));
+        const unlocked = createApiRoutes(store, () => ({ id: "u", email: "a@b.co", role: "admin" as const }));
         const call = (routes: typeof locked) => (routes["/api/users"].GET as (r: Request) => Promise<Response>)(new Request("http://localhost:3100/api/users"));
         expect((await call(locked)).status).toBe(401);
         expect((await call(unlocked)).status).toBe(200);
