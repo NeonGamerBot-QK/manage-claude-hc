@@ -17,9 +17,9 @@ This project was created using `bun init` in bun v1.3.9. [Bun](https://bun.com) 
 ## Admin dashboard
 
 ```bash
-bun run dash        # dashboard + the Slack/billing bot (index.ts) in one process — http://127.0.0.1:3100
-bun run dash:only   # dashboard alone, with server hot reload
-bun run bot         # bot alone
+bun run dash      # dashboard + the Slack/billing bot (index.ts) in one process — http://127.0.0.1:3100
+bun run dash:only # dashboard alone, with server hot reload
+bun run bot       # bot alone
 ```
 
 shadcn-admin-style UI for users, payments, invites, paying orgs and bot status. There is **no login**, so it only binds to `127.0.0.1` and refuses cross-origin writes.
@@ -29,7 +29,7 @@ shadcn-admin-style UI for users, payments, invites, paying orgs and bot status. 
 
 ### Login (Hack Club Auth)
 
-Set `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` and (optionally) `HCA_REDIRECT_URI` (default `http://localhost:3100/oauth/callback`) in `.env`. Anyone with a Hack Club login can sign in. Admin pages are limited to anyone in `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS` (comma-separated); everyone else is a *member* and gets their own payment history, how to pay, funding stats, bot status and auto-pay (matched to their Claude user by Slack ID, then email). `DASH_AUTH=off` disables the login for local hacking. Sessions are in memory and last 12 hours.
+Set `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` and (optionally) `HCA_REDIRECT_URI` (default `http://localhost:3100/oauth/callback`) in `.env`. Anyone with a Hack Club login can sign in. Admin pages are limited to anyone in `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS` (comma-separated); everyone else is a _member_ and gets their own payment history, how to pay, funding stats, bot status and auto-pay (matched to their Claude user by Slack ID, then email). `DASH_AUTH=off` disables the login for local hacking. Sessions are in memory and last 12 hours.
 
 ### Member auto-pay (own HCB login)
 
