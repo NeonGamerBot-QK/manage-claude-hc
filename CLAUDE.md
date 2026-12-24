@@ -104,3 +104,19 @@ bun --hot ./index.ts
 ```
 
 For more information, read the Bun API docs in `node_modules/bun-types/docs/**.mdx`.
+
+## Working rules
+
+- **Do not clone this repo off the NAS.** Work in this folder.
+- **Focus on improving the dashboard** (`dashboard/`).
+
+## Notes (as of 2026-12-24)
+
+- This folder is on an rclone FUSE mount of the NAS. Reads and writes can fail with `Input/output error` and leave empty files. Check `git status` and file sizes before committing, and never commit a file that was emptied by a failed write.
+- Push directly to `master`; no feature branches.
+- `zeon-neon[bot]` adds lint commits to `master` after a push, so fetch before committing.
+- Never commit the members CSV (member data) or `longterm.tzt`.
+- `bun run dash` runs `start.ts`: the dashboard **and** the Slack/billing bot. `bun run dash:only` runs the dashboard alone.
+- No env var disables only billing. `DRY_RUN=true` suppresses the bot's side effects, including billing.
+- Dashboard admins come only from `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS`. `ADMIN_SLACK_ID` in `modules/config.ts` is for the bot.
+- `bunx tsc --noEmit` hung on 2026-12-24; types are unverified.
