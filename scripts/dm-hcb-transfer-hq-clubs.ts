@@ -21,15 +21,19 @@
  */
 import { getRecords, getRecord } from "../modules/airtable";
 import { slackClient } from "../modules/slackApp";
-import { ensureCurrentMonthPaymentRecord, getUserPaymentInfo } from "../modules/billing";
+import {
+  ensureCurrentMonthPaymentRecord,
+  getUserPaymentInfo,
+} from "../modules/billing";
 import { TRANSFER_CATEGORY_NOTE } from "../modules/hcb";
 
 const ORGS_TABLE = process.env.AIRTABLE_ORGS_TABLE ?? "Claude Paying Orgs";
-const CLAUDE_USERS_TABLE = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
+const CLAUDE_USERS_TABLE =
+  process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
 // Matched by record ID, not name, so a renamed or look-alike org can never be picked up.
 const TARGET_ORGS = [
-    { id: "rec6ZMl3UbXxdFRRM", label: "HQ" },
-    { id: "recUdRxJv3FImUgg0", label: "Clubs" },
+  { id: "rec6ZMl3UbXxdFRRM", label: "HQ" },
+  { id: "recUdRxJv3FImUgg0", label: "Clubs" },
 ];
 
 const DRY_RUN = process.argv.includes("--dry");
@@ -38,94 +42,127 @@ const TEST_EMAIL = "neon@hackclub.com";
 
 /** One Claude User to DM, identified by their Airtable record. */
 interface Recipient {
-    userId: string;
-    email: string;
-    slackId: string;
+  userId: string;
+  email: string;
+  slackId: string;
 }
 
-function buildMessage(info: { displayCode: string; donationUrl: string; transferUrl: string }): string {
-    return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>\n${TRANSFER_CATEGORY_NOTE}\n\n*if someone else pays for you forward this message to them*`;
+function buildMessage(info: {
+  displayCode: string;
+  donationUrl: string;
+  transferUrl: string;
+}): string {
+  return `sorry, here is ur payment code ${info.displayCode} and here are the links: <${info.donationUrl}|Donate here> | <${info.transferUrl}|Transfer here>\n${TRANSFER_CATEGORY_NOTE}\n\n*if someone else pays for you forward this message to them*`;
 }
 
 /** Adds one org's members to the per-user recipient map, skipping deactivated users and users without a Slack ID. */
-async function collectRecipients(orgId: string, recipients: Map<string, Recipient>): Promise<void> {
-    const org = await getRecord(ORGS_TABLE, orgId);
-    const memberIds = (org.fields["Claude Users"] as string[]) ?? [];
-    const members = await Promise.all(memberIds.map((id) => getRecord(CLAUDE_USERS_TABLE, id)));
+async function collectRecipients(
+  orgId: string,
+  recipients: Map<string, Recipient>,
+): Promise<void> {
+  const org = await getRecord(ORGS_TABLE, orgId);
+  const memberIds = (org.fields["Claude Users"] as string[]) ?? [];
+  const members = await Promise.all(
+    memberIds.map((id) => getRecord(CLAUDE_USERS_TABLE, id)),
+  );
 
-    for (const member of members) {
-        const email = (member.fields["Email"] as string | undefined) ?? "(no email)";
-        const slackId = member.fields["Slack ID"] as string | undefined;
-        if (member.fields["account deactivated"]) {
-            console.warn(`  [skip] ${email} — account deactivated`);
-            continue;
-        }
-        if (!slackId) {
-            console.warn(`  [skip] ${email} — no Slack ID`);
-            continue;
-        }
-        recipients.set(member.id, { userId: member.id, email, slackId });
+  for (const member of members) {
+    const email =
+      (member.fields["Email"] as string | undefined) ?? "(no email)";
+    const slackId = member.fields["Slack ID"] as string | undefined;
+    if (member.fields["account deactivated"]) {
+      console.warn(`  [skip] ${email} — account deactivated`);
+      continue;
     }
+    if (!slackId) {
+      console.warn(`  [skip] ${email} — no Slack ID`);
+      continue;
+    }
+    recipients.set(member.id, { userId: member.id, email, slackId });
+  }
 }
 
 let testSlackId: string | undefined;
 if (TEST_MODE && !DRY_RUN) {
-    const testUser = (await getRecords(CLAUDE_USERS_TABLE, { filterByFormula: `{Email} = "${TEST_EMAIL}"` }))[0];
-    testSlackId = testUser?.fields["Slack ID"] as string | undefined;
-    if (!testSlackId) {
-        console.error(`Test mode — couldn't find a Claude User record for ${TEST_EMAIL} with a Slack ID set.`);
-        process.exit(1);
-    }
+  const testUser = (
+    await getRecords(CLAUDE_USERS_TABLE, {
+      filterByFormula: `{Email} = "${TEST_EMAIL}"`,
+    })
+  )[0];
+  testSlackId = testUser?.fields["Slack ID"] as string | undefined;
+  if (!testSlackId) {
+    console.error(
+      `Test mode — couldn't find a Claude User record for ${TEST_EMAIL} with a Slack ID set.`,
+    );
+    process.exit(1);
+  }
 }
 console.log(
-    DRY_RUN
-        ? "[dry run] nothing will be sent.\n"
-        : TEST_MODE
-          ? `[test mode] every DM is redirected to ${TEST_EMAIL}. Pass --live to send for real.\n`
-          : "Sending live DMs…\n"
+  DRY_RUN
+    ? "[dry run] nothing will be sent.\n"
+    : TEST_MODE
+      ? `[test mode] every DM is redirected to ${TEST_EMAIL}. Pass --live to send for real.\n`
+      : "Sending live DMs…\n",
 );
 
 const recipients = new Map<string, Recipient>(); // keyed by Claude User record ID, so nobody is DMed twice
 
 for (const target of TARGET_ORGS) {
-    const org = await getRecord(ORGS_TABLE, target.id);
-    const orgLabel = String(org.fields["Paid From"] ?? "").trim();
-    if (orgLabel.toLowerCase() !== target.label.toLowerCase()) {
-        console.error(`Record ${target.id} is "${orgLabel}", expected "${target.label}" — refusing to send.`);
-        process.exit(1);
-    }
-    await collectRecipients(target.id, recipients);
+  const org = await getRecord(ORGS_TABLE, target.id);
+  const orgLabel = String(org.fields["Paid From"] ?? "").trim();
+  if (orgLabel.toLowerCase() !== target.label.toLowerCase()) {
+    console.error(
+      `Record ${target.id} is "${orgLabel}", expected "${target.label}" — refusing to send.`,
+    );
+    process.exit(1);
+  }
+  await collectRecipients(target.id, recipients);
 }
 
 console.log(`${recipients.size} Claude User(s) to DM\n`);
 
 for (const recipient of recipients.values()) {
-    const record = await ensureCurrentMonthPaymentRecord(recipient.userId, DRY_RUN);
-    if (record.created) console.log(`${recipient.email}: created this month's payment record (PAY-${record.paymentCode})`);
-    if (record.paid) {
-        console.log(`[skip] ${recipient.email} — already paid for this month\n`);
-        continue;
-    }
-    if (DRY_RUN && !record.paymentCode) {
-        console.log(`[dry run] ${recipient.email}: would create this month's payment record and DM ${recipient.slackId}\n`);
-        continue;
-    }
+  const record = await ensureCurrentMonthPaymentRecord(
+    recipient.userId,
+    DRY_RUN,
+  );
+  if (record.created)
+    console.log(
+      `${recipient.email}: created this month's payment record (PAY-${record.paymentCode})`,
+    );
+  if (record.paid) {
+    console.log(`[skip] ${recipient.email} — already paid for this month\n`);
+    continue;
+  }
+  if (DRY_RUN && !record.paymentCode) {
+    console.log(
+      `[dry run] ${recipient.email}: would create this month's payment record and DM ${recipient.slackId}\n`,
+    );
+    continue;
+  }
 
-    const info = await getUserPaymentInfo(recipient.userId);
-    const message = buildMessage(info);
-    if (DRY_RUN) {
-        console.log(`[would send] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo\n  ${message}\n`);
-        continue;
-    }
-    try {
-        const channel = TEST_MODE ? testSlackId! : recipient.slackId;
-        await slackClient.chat.postMessage({ channel, text: message });
-        // Follow-up message so the pay code stands out and is easy to copy.
-        await slackClient.chat.postMessage({ channel, text: `*:siren-real: :arrow_right: ${info.displayCode} :arrow_left: :siren-real:*` });
-        console.log(`[sent] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo${TEST_MODE ? ` — previewed to ${TEST_EMAIL}` : ""}`);
-    } catch (err) {
-        console.error(`[error] ${recipient.email}:`, err);
-    }
+  const info = await getUserPaymentInfo(recipient.userId);
+  const message = buildMessage(info);
+  if (DRY_RUN) {
+    console.log(
+      `[would send] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo\n  ${message}\n`,
+    );
+    continue;
+  }
+  try {
+    const channel = TEST_MODE ? testSlackId! : recipient.slackId;
+    await slackClient.chat.postMessage({ channel, text: message });
+    // Follow-up message so the pay code stands out and is easy to copy.
+    await slackClient.chat.postMessage({
+      channel,
+      text: `*:siren-real: :arrow_right: ${info.displayCode} :arrow_left: :siren-real:*`,
+    });
+    console.log(
+      `[sent] ${recipient.email} (${recipient.slackId}), $${info.amountDueMonthly}/mo${TEST_MODE ? ` — previewed to ${TEST_EMAIL}` : ""}`,
+    );
+  } catch (err) {
+    console.error(`[error] ${recipient.email}:`, err);
+  }
 }
 
 console.log("Done.");
