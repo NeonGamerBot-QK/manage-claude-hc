@@ -14,49 +14,108 @@ import { Card } from "../components/ui/Card";
  * The admin's "view as user" preview: a normal person's page, with no admin navigation and no
  * edit controls. `userId` picks who is being previewed; the banner switches person or exits.
  */
-export function PreviewPage({ userId, onSelectUser, onExit }: { userId?: string; onSelectUser: (id: string) => void; onExit: () => void }) {
-    const users = useResource(api.users);
-    const people = (users.data ?? []).filter((user) => user.orgIds.length > 0 || user.billingState !== "noRecord");
-    const selectedId = userId ?? people[0]?.id;
+export function PreviewPage({
+  userId,
+  onSelectUser,
+  onExit,
+}: {
+  userId?: string;
+  onSelectUser: (id: string) => void;
+  onExit: () => void;
+}) {
+  const users = useResource(api.users);
+  const people = (users.data ?? []).filter(
+    (user) => user.orgIds.length > 0 || user.billingState !== "noRecord",
+  );
+  const selectedId = userId ?? people[0]?.id;
 
-    // No person in the URL yet: land on the first one once the list arrives.
-    useEffect(() => { if (!userId && selectedId) onSelectUser(selectedId); }, [userId, selectedId]);
+  // No person in the URL yet: land on the first one once the list arrives.
+  useEffect(() => {
+    if (!userId && selectedId) onSelectUser(selectedId);
+  }, [userId, selectedId]);
 
-    // Fetched per person with a plain effect: useResource captures its loader once, so it can't follow the selection.
-    const [data, setData] = useState<PersonView>();
-    const [error, setError] = useState<string>();
-    useEffect(() => {
-        if (!selectedId) return;
-        let cancelled = false;
-        setData(undefined);
-        api.personView(selectedId).then(
-            (result) => { if (!cancelled) { setData(result); setError(undefined); } },
-            (caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught)); },
-        );
-        return () => { cancelled = true; };
-    }, [selectedId]);
-
-    return (
-        <div style={{ minHeight: "100%" }}>
-            <div style={{ background: "var(--primary)", color: "var(--primary-foreground)", padding: "0.5rem 1.25rem" }} className="row-between">
-                <span className="row"><Eye size={16} /> Previewing as a regular user — read-only, nothing here is editable</span>
-                <div className="row">
-                    <select className="select" value={selectedId ?? ""} onChange={(event) => onSelectUser(event.target.value)} aria-label="Preview as" style={{ color: "var(--foreground)" }}>
-                        {people.map((user) => <option key={user.id} value={user.id}>{user.email}</option>)}
-                    </select>
-                    <Button variant="outline" size="sm" onClick={onExit}><X size={14} /> Exit preview</Button>
-                </div>
-            </div>
-
-            <div className="content" style={{ margin: "0 auto", maxWidth: "44rem" }}>
-                <div>
-                    <h1 className="page-title">Your Claude payment status</h1>
-                    <p className="page-sub">{data ? `${data.email} · ${formatUsd(data.amountDueMonthly)}/mo` : "Loading…"}</p>
-                </div>
-                {error && <ErrorNote message={error} onRetry={() => selectedId && onSelectUser(selectedId)} />}
-                {data?.deactivated && <Card><Badge variant="destructive">Your Claude access is deactivated</Badge></Card>}
-                <PaymentHistoryCard entries={data?.entries} />
-            </div>
-        </div>
+  // Fetched per person with a plain effect: useResource captures its loader once, so it can't follow the selection.
+  const [data, setData] = useState<PersonView>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!selectedId) return;
+    let cancelled = false;
+    setData(undefined);
+    api.personView(selectedId).then(
+      (result) => {
+        if (!cancelled) {
+          setData(result);
+          setError(undefined);
+        }
+      },
+      (caught) => {
+        if (!cancelled)
+          setError(caught instanceof Error ? caught.message : String(caught));
+      },
     );
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
+  return (
+    <div style={{ minHeight: "100%" }}>
+      <div
+        style={{
+          background: "var(--primary)",
+          color: "var(--primary-foreground)",
+          padding: "0.5rem 1.25rem",
+        }}
+        className="row-between"
+      >
+        <span className="row">
+          <Eye size={16} /> Previewing as a regular user — read-only, nothing
+          here is editable
+        </span>
+        <div className="row">
+          <select
+            className="select"
+            value={selectedId ?? ""}
+            onChange={(event) => onSelectUser(event.target.value)}
+            aria-label="Preview as"
+            style={{ color: "var(--foreground)" }}
+          >
+            {people.map((user) => (
+              <option key={user.id} value={user.id}>
+                {user.email}
+              </option>
+            ))}
+          </select>
+          <Button variant="outline" size="sm" onClick={onExit}>
+            <X size={14} /> Exit preview
+          </Button>
+        </div>
+      </div>
+
+      <div className="content" style={{ margin: "0 auto", maxWidth: "44rem" }}>
+        <div>
+          <h1 className="page-title">Your Claude payment status</h1>
+          <p className="page-sub">
+            {data
+              ? `${data.email} · ${formatUsd(data.amountDueMonthly)}/mo`
+              : "Loading…"}
+          </p>
+        </div>
+        {error && (
+          <ErrorNote
+            message={error}
+            onRetry={() => selectedId && onSelectUser(selectedId)}
+          />
+        )}
+        {data?.deactivated && (
+          <Card>
+            <Badge variant="destructive">
+              Your Claude access is deactivated
+            </Badge>
+          </Card>
+        )}
+        <PaymentHistoryCard entries={data?.entries} />
+      </div>
+    </div>
+  );
 }
