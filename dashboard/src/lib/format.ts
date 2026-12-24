@@ -34,3 +34,12 @@ export function shortMonth(month: string): string {
     const [name, year] = month.split(" ");
     return `${name?.slice(0, 3)} ${year?.slice(2)}`;
 }
+
+/**
+ * Builds the HCB page URL for a transaction. HCB's path takes the ID without its "txn_" prefix.
+ * @param txnId - The stored transaction ID, e.g. "txn_abc123".
+ * @returns The transaction's URL on hcb.hackclub.com.
+ */
+export function buildHcbTransactionUrl(txnId: string): string {
+  return `https://hcb.hackclub.com/transactions/${encodeURIComponent(txnId.trim().replace(/^txn_/, ""))}`;
+}

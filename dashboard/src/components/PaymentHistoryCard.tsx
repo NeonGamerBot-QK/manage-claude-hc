@@ -1,10 +1,8 @@
 import { ExternalLink } from "lucide-react";
 import type { PersonView } from "../../types";
-import { formatDate } from "../lib/format";
+import { buildHcbTransactionUrl, formatDate } from "../lib/format";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Card } from "./ui/Card";
-
-const HCB_TXN_LINK_BASE = "https://hcbscan.3kh0.net/txn/";
 
 type Entry = PersonView["entries"][number];
 
@@ -55,7 +53,7 @@ export function PaymentHistoryCard({
                 <td className="right">
                   {entry.txnId && (
                     <a
-                      href={`${HCB_TXN_LINK_BASE}${entry.txnId}`}
+                      href={buildHcbTransactionUrl(entry.txnId)}
                       target="_blank"
                       rel="noreferrer"
                       className="row"
