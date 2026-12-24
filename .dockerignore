@@ -8,3 +8,5 @@ autopay.sqlite*
 *.log
 1.txt
 tests
+members-*.csv
+longterm.tzt

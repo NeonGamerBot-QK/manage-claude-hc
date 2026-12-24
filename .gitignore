@@ -46,3 +46,7 @@ creds.json
 
 # member auto-pay store (encrypted HCB tokens)
 autopay.sqlite*
+
+# local member data and personal billing notes (never commit)
+members-*.csv
+longterm.tzt
