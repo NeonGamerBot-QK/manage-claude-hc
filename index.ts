@@ -1,85 +1,131 @@
-import { getHqTransactions, isAnthropicCharge, handleAnthropicCharge } from "./modules/hcb";
-import { checkMonthlyPayments, recordDetectedPayments } from "./modules/billing";
+import {
+  getHqTransactions,
+  isAnthropicCharge,
+  handleAnthropicCharge,
+} from "./modules/hcb";
+import {
+  checkMonthlyPayments,
+  recordDetectedPayments,
+} from "./modules/billing";
 import { checkPendingInvites, describeInvite } from "./modules/invites";
-import { ensureBillingStateFile, isBillingRunDue, recordBillingRun } from "./modules/billingSchedule";
+import {
+  ensureBillingStateFile,
+  isBillingRunDue,
+  recordBillingRun,
+} from "./modules/billingSchedule";
 import { startSlackApp } from "./modules/slackApp";
 import { status } from "./modules/status";
-import { createAutopayStoreFromEnv, createDefaultDeps, runAutopayCycle } from "./modules/autopay";
-import { TEST_MODE, TEST_EMAIL, DRY_RUN, SKIP_SLACK, POLL_INTERVAL_MS, BILLING_CHECK_INTERVAL_MS } from "./modules/config";
+import {
+  createAutopayStoreFromEnv,
+  createDefaultDeps,
+  runAutopayCycle,
+} from "./modules/autopay";
+import {
+  TEST_MODE,
+  TEST_EMAIL,
+  DRY_RUN,
+  SKIP_SLACK,
+  POLL_INTERVAL_MS,
+  BILLING_CHECK_INTERVAL_MS,
+} from "./modules/config";
 
 console.log("I AM ON, I AM CLAUDEEE");
 
-if (DRY_RUN) console.log("[startup] DRY RUN MODE — no real side effects will be applied");
-else if (SKIP_SLACK) console.log("[startup] DRY RUN MODE (2) — real Airtable/demotion actions, Slack DMs suppressed");
+if (DRY_RUN)
+  console.log("[startup] DRY RUN MODE — no real side effects will be applied");
+else if (SKIP_SLACK)
+  console.log(
+    "[startup] DRY RUN MODE (2) — real Airtable/demotion actions, Slack DMs suppressed",
+  );
 
 // Track processed transaction IDs to avoid double-handling
 const seenTxIds = new Set<string>();
 
 async function pollHqTransactions(): Promise<void> {
-    try {
-        const transactions = await getHqTransactions();
-        for (const tx of transactions) {
-            if (seenTxIds.has(tx.id)) continue;
-            seenTxIds.add(tx.id);
+  try {
+    const transactions = await getHqTransactions();
+    for (const tx of transactions) {
+      if (seenTxIds.has(tx.id)) continue;
+      seenTxIds.add(tx.id);
 
-            if (isAnthropicCharge(tx)) {
-                // HCB transactions don't expose the charging user's email, so we can't
-                // scope this to TEST_EMAIL directly — just no-op the real handling.
-                if (TEST_MODE) {
-                    console.log(`[poll] TEST MODE — skipping handleAnthropicCharge for tx ${tx.id}`);
-                    continue;
-                }
-                await handleAnthropicCharge(tx, DRY_RUN);
-            }
+      if (isAnthropicCharge(tx)) {
+        // HCB transactions don't expose the charging user's email, so we can't
+        // scope this to TEST_EMAIL directly — just no-op the real handling.
+        if (TEST_MODE) {
+          console.log(
+            `[poll] TEST MODE — skipping handleAnthropicCharge for tx ${tx.id}`,
+          );
+          continue;
         }
-        status.lastPollAt = new Date();
-        status.seenTxCount = seenTxIds.size;
-        status.lastPollError = undefined;
-    } catch (err) {
-        console.error("[poll] HCB transaction error:", err);
-        status.lastPollError = err instanceof Error ? err.message : String(err);
+        await handleAnthropicCharge(tx, DRY_RUN);
+      }
     }
+    status.lastPollAt = new Date();
+    status.seenTxCount = seenTxIds.size;
+    status.lastPollError = undefined;
+  } catch (err) {
+    console.error("[poll] HCB transaction error:", err);
+    status.lastPollError = err instanceof Error ? err.message : String(err);
+  }
 }
 
 async function pollPendingInvites(): Promise<void> {
-    // Regular (non-invite) users: record payments as they land, so nobody waits on the weekly run.
-    try {
-        if (!TEST_MODE) {
-            const recorded = await recordDetectedPayments(DRY_RUN);
-            if (recorded.length > 0) console.log(`[invites] Recorded payment for ${recorded.length} existing payee(s): ${recorded.join(", ")}`);
-        }
-    } catch (err) {
-        console.error("[invites] payment detection error:", err);
+  // Regular (non-invite) users: record payments as they land, so nobody waits on the weekly run.
+  try {
+    if (!TEST_MODE) {
+      const recorded = await recordDetectedPayments(DRY_RUN);
+      if (recorded.length > 0)
+        console.log(
+          `[invites] Recorded payment for ${recorded.length} existing payee(s): ${recorded.join(", ")}`,
+        );
     }
+  } catch (err) {
+    console.error("[invites] payment detection error:", err);
+  }
 
-    try {
-        const { waiting, paid } = await checkPendingInvites(DRY_RUN);
-        if (waiting.length + paid.length === 0) return;
+  try {
+    const { waiting, paid } = await checkPendingInvites(DRY_RUN);
+    if (waiting.length + paid.length === 0) return;
 
-        console.log(`[invites] Pending users (${waiting.length + paid.length}): ${waiting.length} waiting on payment, ${paid.length} paid this check`);
-        for (const invite of waiting) console.log(`[invites]   waiting: ${describeInvite(invite)}`);
-        for (const invite of paid) console.log(`[invites]   paid: ${describeInvite(invite)}`);
-    } catch (err) {
-        console.error("[invites] pending invite check error:", err);
-    }
+    console.log(
+      `[invites] Pending users (${waiting.length + paid.length}): ${waiting.length} waiting on payment, ${paid.length} paid this check`,
+    );
+    for (const invite of waiting)
+      console.log(`[invites]   waiting: ${describeInvite(invite)}`);
+    for (const invite of paid)
+      console.log(`[invites]   paid: ${describeInvite(invite)}`);
+  } catch (err) {
+    console.error("[invites] pending invite check error:", err);
+  }
 }
 
 async function runDailyChecks(): Promise<void> {
-    try {
-        const summary = await checkMonthlyPayments(TEST_MODE ? TEST_EMAIL : undefined, DRY_RUN, SKIP_SLACK);
-        status.lastDailyCheckAt = new Date();
-        status.lastDailyCheckError = undefined;
-        if (!summary) return;
-        status.lastDailySummary = summary;
+  try {
+    const summary = await checkMonthlyPayments(
+      TEST_MODE ? TEST_EMAIL : undefined,
+      DRY_RUN,
+      SKIP_SLACK,
+    );
+    status.lastDailyCheckAt = new Date();
+    status.lastDailyCheckError = undefined;
+    if (!summary) return;
+    status.lastDailySummary = summary;
 
-        const paidEmails = summary.paid.flatMap((p) => p.claudeUserEmails);
-        console.log(`[daily] ${summary.updatedCount} payment record(s) updated for ${summary.month}`);
-        console.log(`[daily] Paid now (${paidEmails.length}): ${paidEmails.join(", ") || "none"}`);
-        console.log(`[daily] Still missing payment (${summary.missing.length} payee(s))`);
-    } catch (err) {
-        console.error("[daily] Billing check error:", err);
-        status.lastDailyCheckError = err instanceof Error ? err.message : String(err);
-    }
+    const paidEmails = summary.paid.flatMap((p) => p.claudeUserEmails);
+    console.log(
+      `[daily] ${summary.updatedCount} payment record(s) updated for ${summary.month}`,
+    );
+    console.log(
+      `[daily] Paid now (${paidEmails.length}): ${paidEmails.join(", ") || "none"}`,
+    );
+    console.log(
+      `[daily] Still missing payment (${summary.missing.length} payee(s))`,
+    );
+  } catch (err) {
+    console.error("[daily] Billing check error:", err);
+    status.lastDailyCheckError =
+      err instanceof Error ? err.message : String(err);
+  }
 }
 
 /**
@@ -89,22 +135,24 @@ async function runDailyChecks(): Promise<void> {
  * touches the file, so previewing doesn't use up the week.
  */
 async function runBillingIfDue(): Promise<void> {
-    if (!(await isBillingRunDue())) return;
+  if (!(await isBillingRunDue())) return;
 
-    if (!DRY_RUN) await recordBillingRun();
-    await runDailyChecks();
+  if (!DRY_RUN) await recordBillingRun();
+  await runDailyChecks();
 }
 
 /** Pulls each opted-in member's seat price from their own HCB org (see modules/autopay.ts). */
 const autopayStore = createAutopayStoreFromEnv();
-const autopayDeps = autopayStore ? await createDefaultDeps(autopayStore) : undefined;
+const autopayDeps = autopayStore
+  ? await createDefaultDeps(autopayStore)
+  : undefined;
 async function runAutopay(): Promise<void> {
-    if (!autopayDeps) return;
-    try {
-        await runAutopayCycle(autopayDeps, DRY_RUN);
-    } catch (err) {
-        console.error("[autopay] cycle error:", err);
-    }
+  if (!autopayDeps) return;
+  try {
+    await runAutopayCycle(autopayDeps, DRY_RUN);
+  } catch (err) {
+    console.error("[autopay] cycle error:", err);
+  }
 }
 
 // Slack app connects first — modules/slack.ts routes DMs and lookups through its client,
