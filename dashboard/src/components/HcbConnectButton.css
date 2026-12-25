@@ -16,7 +16,10 @@
     inset 0 1px 0 rgb(255 255 255 / 0.3),
     0 1px 2px rgb(31 45 61 / 0.2),
     0 4px 14px rgb(236 55 80 / 0.35);
-  transition: transform 0.12s, box-shadow 0.12s, filter 0.12s;
+  transition:
+    transform 0.12s,
+    box-shadow 0.12s,
+    filter 0.12s;
 }
 .hcb-connect:hover {
   transform: translateY(-1px);
@@ -26,8 +29,14 @@
     0 2px 4px rgb(31 45 61 / 0.2),
     0 8px 22px rgb(236 55 80 / 0.45);
 }
-.hcb-connect:active { transform: translateY(0); filter: brightness(0.96); }
-.hcb-connect:focus-visible { outline: 2px solid var(--hcb-red); outline-offset: 3px; }
+.hcb-connect:active {
+  transform: translateY(0);
+  filter: brightness(0.96);
+}
+.hcb-connect:focus-visible {
+  outline: 2px solid var(--hcb-red);
+  outline-offset: 3px;
+}
 .hcb-connect-mark {
   display: grid;
   place-items: center;
@@ -37,8 +46,15 @@
   background: #fff;
   color: var(--hcb-red);
 }
-.hcb-connect-arrow { transition: transform 0.12s; }
-.hcb-connect:hover .hcb-connect-arrow { transform: translateX(3px); }
+.hcb-connect-arrow {
+  transition: transform 0.12s;
+}
+.hcb-connect:hover .hcb-connect-arrow {
+  transform: translateX(3px);
+}
 @media (prefers-reduced-motion: reduce) {
-  .hcb-connect, .hcb-connect-arrow { transition: none; }
+  .hcb-connect,
+  .hcb-connect-arrow {
+    transition: none;
+  }
 }
