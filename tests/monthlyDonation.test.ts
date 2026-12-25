@@ -31,8 +31,12 @@ describe("monthly donations", () => {
   });
 
   test("matches a later charge that has no message", () => {
-    expect(findMonthlyDonation([charge], "recA", 800, "November 2026")?.id).toBe("don_1");
-    expect(findMonthlyDonation([charge], "recA", 800, "December 2026")).toBeUndefined();
+    expect(
+      findMonthlyDonation([charge], "recA", 800, "November 2026")?.id,
+    ).toBe("don_1");
+    expect(
+      findMonthlyDonation([charge], "recA", 800, "December 2026"),
+    ).toBeUndefined();
   });
 
   test("ignores other people, wrong amounts, one-offs and refunds", () => {
@@ -42,11 +46,27 @@ describe("monthly donations", () => {
       { ...charge, recurring: false },
       { ...charge, refunded: true },
     ])
-      expect(findMonthlyDonation([other], "recA", 800, "November 2026")).toBeUndefined();
+      expect(
+        findMonthlyDonation([other], "recA", 800, "November 2026"),
+      ).toBeUndefined();
   });
 
   test("stays active for about a month after a charge", () => {
-    expect(hasActiveMonthlyDonation([charge], "recA", 800, new Date("2026-12-22T00:00:00Z"))).toBe(true);
-    expect(hasActiveMonthlyDonation([charge], "recA", 800, new Date("2027-01-10T00:00:00Z"))).toBe(false);
+    expect(
+      hasActiveMonthlyDonation(
+        [charge],
+        "recA",
+        800,
+        new Date("2026-12-22T00:00:00Z"),
+      ),
+    ).toBe(true);
+    expect(
+      hasActiveMonthlyDonation(
+        [charge],
+        "recA",
+        800,
+        new Date("2027-01-10T00:00:00Z"),
+      ),
+    ).toBe(false);
   });
 });
