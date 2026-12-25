@@ -56,7 +56,8 @@ export const api = {
   longTerm: () => request<LongTermStatus>("/api/long-term"),
   startLongTerm: (input: { months: number; confirmation: string }) =>
     request<LongTermStatus>("/api/long-term", send("POST", input)),
-  cancelLongTerm: () => request<{ ok: boolean }>("/api/long-term", send("DELETE")),
+  cancelLongTerm: () =>
+    request<{ ok: boolean }>("/api/long-term", send("DELETE")),
   devMode: () => request<{ enabled: boolean }>("/api/dev"),
   devPreview: () => request<DevPreview>("/api/dev/preview"),
   devPull: () =>
