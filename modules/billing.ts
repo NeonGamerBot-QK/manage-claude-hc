@@ -34,11 +34,7 @@ import {
   isAnthropicCharge,
 } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
-import {
-  LongTermStore,
-  findCoveringPlan,
-  findPlanPayment,
-} from "./longTerm";
+import { LongTermStore, findCoveringPlan, findPlanPayment } from "./longTerm";
 import type Airtable from "airtable";
 
 const CLAUDE_USERS_TABLE =
@@ -1547,7 +1543,9 @@ export async function deactivateForFailedAutopay(
  * @param dryRun - Log what would change instead of writing to Airtable.
  * @returns the codes of the plans just activated.
  */
-export async function recordLongTermPayments(dryRun = false): Promise<string[]> {
+export async function recordLongTermPayments(
+  dryRun = false,
+): Promise<string[]> {
   const store = new LongTermStore();
   const pending = (await store.listPlans()).filter((plan) => !plan.paidDate);
   if (pending.length === 0) return [];
@@ -1560,10 +1558,20 @@ export async function recordLongTermPayments(dryRun = false): Promise<string[]> 
   const payments = [
     ...donations
       .filter((donation) => !donation.refunded)
-      .map((d) => ({ id: d.id, date: d.date, amountCents: d.amount_cents, text: d.message })),
+      .map((d) => ({
+        id: d.id,
+        date: d.date,
+        amountCents: d.amount_cents,
+        text: d.message,
+      })),
     ...transactions
       .filter((tx) => tx.type === "transfer")
-      .map((t) => ({ id: t.id, date: t.date, amountCents: t.amount_cents, text: getTransferText(t) })),
+      .map((t) => ({
+        id: t.id,
+        date: t.date,
+        amountCents: t.amount_cents,
+        text: getTransferText(t),
+      })),
   ];
 
   const activated: string[] = [];
@@ -1575,15 +1583,27 @@ export async function recordLongTermPayments(dryRun = false): Promise<string[]> 
     const month = currentMonthLabel();
     const alreadyPaid = (await findPaymentForMonth(payee, month))?.paid;
     const startMonth = alreadyPaid
-      ? new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" })
+      ? new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleString(
+          "en-US",
+          { month: "long", year: "numeric" },
+        )
       : month;
     if (dryRun) {
-      console.log(`[billing] DRY RUN — would start ${plan.code} for ${payee.label} from ${startMonth}`);
+      console.log(
+        `[billing] DRY RUN — would start ${plan.code} for ${payee.label} from ${startMonth}`,
+      );
       continue;
     }
-    await store.markPaid(plan.id, { startMonth, paidDate: toDateOnly(payment.date), txnId: payment.id });
+    await store.markPaid(plan.id, {
+      startMonth,
+      paidDate: toDateOnly(payment.date),
+      txnId: payment.id,
+    });
     activated.push(plan.code);
-    await sendSlackDm(ADMIN_SLACK_ID, `📅 ${payee.label} prepaid ${plan.months} months (${plan.code}), starting ${startMonth}.`);
+    await sendSlackDm(
+      ADMIN_SLACK_ID,
+      `📅 ${payee.label} prepaid ${plan.months} months (${plan.code}), starting ${startMonth}.`,
+    );
   }
   return activated;
 }
