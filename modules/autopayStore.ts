@@ -13,7 +13,10 @@ export interface AutopayTables {
     table: string,
     formula: string,
   ): Promise<{ id: string; fields: Record<string, unknown> }[]>;
-  create(table: string, fields: Record<string, string | boolean | number>): Promise<string>;
+  create(
+    table: string,
+    fields: Record<string, string | boolean | number>,
+  ): Promise<string>;
   update(
     table: string,
     id: string,
@@ -156,7 +159,9 @@ export class AutopayStore {
   }
 
   private async findAccountRow(userId: string): Promise<Row | undefined> {
-    return (await this.tables.list(AUTOPAY_ACCOUNTS_TABLE, matchUser(userId)))[0];
+    return (
+      await this.tables.list(AUTOPAY_ACCOUNTS_TABLE, matchUser(userId))
+    )[0];
   }
 
   /** Updates a member's account row, doing nothing if they have none. */
@@ -258,7 +263,11 @@ export class AutopayStore {
   async updateAttempt(
     id: string,
     outcome: AutopayAttemptOutcome,
-    changes: { detail?: string; transferId?: string; outgoingTxId?: string } = {},
+    changes: {
+      detail?: string;
+      transferId?: string;
+      outgoingTxId?: string;
+    } = {},
   ): Promise<void> {
     const fields: Record<string, string> = { outcome };
     if (changes.detail) fields["detail"] = changes.detail;
@@ -273,10 +282,7 @@ export class AutopayStore {
   }
 
   /** Oldest first. */
-  async listAttempts(
-    userId: string,
-    month: string,
-  ): Promise<AutopayAttempt[]> {
+  async listAttempts(userId: string, month: string): Promise<AutopayAttempt[]> {
     const all = await this.listAllAttempts(userId);
     return all.filter((attempt) => attempt.month === month);
   }
