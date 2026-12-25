@@ -21,7 +21,9 @@ const liveActions: ShortfallActions = {
   async flagUser(userId) {
     const { updateRecords } = await import("./airtable");
     const table = process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users";
-    await updateRecords(table, [{ id: userId, fields: { [FLAG_FIELD]: true } }]);
+    await updateRecords(table, [
+      { id: userId, fields: { [FLAG_FIELD]: true } },
+    ]);
   },
   async dmAdmin(text) {
     const { sendSlackDm } = await import("./slack");
