@@ -22,6 +22,7 @@ import {
   fetchExistingCodes,
   INVITE_CODE_PREFIX,
 } from "./paymentCodes";
+import { listPaymentCodes } from "./paymentText";
 import { currentMonthLabel } from "./billing";
 import {
   TRANSFER_CATEGORY_NOTE,
@@ -247,7 +248,7 @@ export function parseBundledEntries(
 
 /**
  * True when a payment of `totalCents` pays this invite: either it is exactly the seat price
- * and names the code, or it is a bundle whose listed entries add up to the total and include
+ * and names this code and no other, or it is a bundle whose listed entries add up to the total and include
  * this invite's code at (at least) the seat price. Requiring the sum to match the real
  * amount stops a message from claiming more than was actually paid.
  */
@@ -259,7 +260,9 @@ export function paymentCoversInvite(
   if (!messageHasCode(message, invite.paymentCode)) return false;
 
   const seatCents = Math.round(getSeatPrice(invite.premium) * 100);
-  if (totalCents === seatCents) return true;
+  const codes = listPaymentCodes(message);
+  // Several codes at one seat's price would otherwise pay for every one of them.
+  if (totalCents === seatCents && codes.length < 2) return true;
 
   const entries = parseBundledEntries(message);
   const listedTotal = entries.reduce((sum, entry) => sum + entry.cents, 0);
@@ -275,16 +278,24 @@ function findInvitePayment(
   invite: PendingInvite,
   donations: HcbDonation[],
   transactions: HcbTransaction[],
+  usedPaymentIds: ReadonlySet<string>,
 ): { id: string; date: string } | undefined {
+  // A bundle is meant to be counted once per invite it lists; a single-code payment only once.
+  const isSpent = (id: string, text: string) =>
+    usedPaymentIds.has(id) && listPaymentCodes(text).length < 2;
+
   const donation = donations.find(
     (d) =>
-      !d.refunded && paymentCoversInvite(d.message, d.amount_cents, invite),
+      !d.refunded &&
+      !isSpent(d.id, d.message) &&
+      paymentCoversInvite(d.message, d.amount_cents, invite),
   );
   if (donation) return { id: donation.id, date: donation.date.slice(0, 10) };
 
   const transfer = transactions.find(
     (t) =>
       t.type === "transfer" &&
+      !isSpent(t.id, getTransferText(t)) &&
       paymentCoversInvite(getTransferText(t), t.amount_cents, invite),
   );
   return transfer
@@ -363,13 +374,19 @@ export async function checkPendingInvites(
     Math.min(...pending.map((p) => p.createdAt.getTime())),
   );
   const since = new Date(oldestCreatedAt.toISOString().slice(0, 10));
-  const [donations, transactions] = await Promise.all([
+  const [donations, transactions, usedPaymentIds] = await Promise.all([
     getHqDonations(since),
     getHqPaymentTransactions(since),
+    fetchExistingCodes(PAYMENTS_TABLE, "txn"),
   ]);
 
   for (const invite of pending) {
-    const payment = findInvitePayment(invite, donations, transactions);
+    const payment = findInvitePayment(
+      invite,
+      donations,
+      transactions,
+      usedPaymentIds,
+    );
     if (!payment) {
       summary.waiting.push(invite);
       continue;

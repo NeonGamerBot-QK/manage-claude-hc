@@ -55,6 +55,19 @@ export function loadAuthConfig(
   };
 }
 
+/**
+ * True when the dashboard must refuse everyone: it would be serving real data with no way to sign
+ * in, and nobody explicitly asked for that with DASH_AUTH=off.
+ * @param env - Environment variables.
+ * @param useDemoData - Whether only the in-memory demo dataset is being served.
+ */
+export function isDashboardLocked(
+  env: Record<string, string | undefined>,
+  useDemoData: boolean,
+): boolean {
+  return !useDemoData && env.DASH_AUTH !== "off" && !loadAuthConfig(env);
+}
+
 /** True if this Hack Club Auth user is on the admin allowlist (by Slack ID or email). */
 export function isAllowedAdmin(
   user: Omit<SessionUser, "role">,

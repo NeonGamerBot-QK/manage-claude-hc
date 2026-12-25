@@ -443,6 +443,12 @@ app.command("/hqc-remove", async ({ ack, body, client }) => {
 });
 
 app.view("hqc_remove_submit", async ({ ack, view, body, client }) => {
+    // Deleting users, so re-check admin here, not just when the modal opens.
+    if (!isAdmin(body.user.id)) {
+        await ack();
+        return;
+    }
+
     const email = (view.state.values.email?.value?.value ?? "").trim().toLowerCase();
 
     if (!EMAIL_PATTERN.test(email)) {

@@ -47,6 +47,8 @@ function listSubscriptionCharges(
       donation.recurring &&
       !donation.refunded &&
       donation.amount_cents === amountCents &&
+      // Exactly one tag, so one donation can't pay for several people.
+      donation.donor.name.match(/\[SUB-[^\]]*\]/g)?.length === 1 &&
       donation.donor.name.includes(tag),
   );
 }

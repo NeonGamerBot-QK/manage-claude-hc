@@ -63,7 +63,9 @@ mock.module("../modules/hcb", () => ({
   getHqDonationLink: async () => "https://hcb.hackclub.com/donations/start/hq",
   buildHcbTransferUrl: () => "https://hcb.hackclub.com/disbursements/new",
   TRANSFER_CATEGORY_NOTE: "",
-  getTransferText: () => "",
+  // Bun's module mocks leak into later test files, so this one behaves like the real thing.
+  getTransferText: (tx: { memo?: string; reason?: string }) =>
+    [tx.memo, tx.reason].filter(Boolean).join(" "),
   isAnthropicCharge: () => false,
 }));
 

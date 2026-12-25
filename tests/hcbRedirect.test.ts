@@ -7,7 +7,7 @@ describe("resolveHcbRedirectUri", () => {
       resolveHcbRedirectUri({
         HCA_REDIRECT_URI: "https://hqclaude.saahild.com/oauth/callback",
       }),
-    ).toBe("http://hqclaude.saahild.com/auth/hcb"));
+    ).toBe("https://hqclaude.saahild.com/auth/hcb"));
   test("uses port 3000 locally", () => {
     for (const env of [
       {},

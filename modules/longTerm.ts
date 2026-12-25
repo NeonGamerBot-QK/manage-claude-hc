@@ -2,6 +2,7 @@
  * Long-term plans: a member prepays 6 or 12 months. The plan starts when the payment arrives, and
  * from then until the last covered month their plan type is locked and billing counts them as paid.
  */
+import { listPaymentCodes } from "./paymentText";
 import { airtableTables, type AutopayTables } from "./autopayStore";
 
 export const LONG_TERM_TABLE = "Long Term Plans";
@@ -126,16 +127,22 @@ export async function findCoveringPlan(
   );
 }
 
-/** The donation or HCB transfer that paid a plan: exact amount and the plan's code. */
+/**
+ * The donation or HCB transfer that paid a plan: exact amount, naming only this plan's code.
+ * @param usedPaymentIds - Payments already counted for something else.
+ */
 export function findPlanPayment(
   plan: LongTermPlan,
   payments: { id: string; date: string; amountCents: number; text: string }[],
+  usedPaymentIds: ReadonlySet<string> = new Set(),
 ): { id: string; date: string } | undefined {
-  // The code must not run on, so "LT-AB" never matches a payment for "LT-ABC".
-  const code = new RegExp(`${plan.code}(?![A-Za-z0-9])`);
-  return payments.find(
-    (payment) =>
+  return payments.find((payment) => {
+    const codes = listPaymentCodes(payment.text);
+    return (
+      !usedPaymentIds.has(payment.id) &&
       payment.amountCents === Math.round(plan.amountUsd * 100) &&
-      code.test(payment.text),
-  );
+      codes.length === 1 &&
+      codes[0] === plan.code
+    );
+  });
 }

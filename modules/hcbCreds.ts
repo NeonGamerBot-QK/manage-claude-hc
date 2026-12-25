@@ -6,10 +6,13 @@
  *   HCB_CLIENT_ID (required), HCB_CLIENT_SECRET (only for a confidential app).
  */
 import { createRecords, getRecords, updateRecords } from "./airtable";
+import { SecretBox } from "./autopayStore";
 
 const HCB_TOKEN_TABLE = process.env.AIRTABLE_HCB_TOKEN_TABLE ?? "HCB token";
 
 export const HCB_BASE = "https://hcb.hackclub.com/api/v4";
+// Marks a sealed value, so rows saved in plain text before encryption still load.
+const SEALED_PREFIX = "enc:v1:";
 // Must exactly match a redirect URI registered on the HCB OAuth app. Nothing listens here —
 // the browser tab won't load, you just copy the `code` param out of the address bar.
 export const HCB_REDIRECT_URI = "http://localhost:3000/auth/hcb";
@@ -40,6 +43,35 @@ export function getHcbClient():
   };
 }
 
+/**
+ * Encrypts a token for storage. Without a passphrase it is stored as is.
+ * @param token - The plain token.
+ * @param passphrase - Normally AUTOPAY_ENCRYPTION_KEY.
+ */
+export async function sealToken(
+  token: string,
+  passphrase = process.env.AUTOPAY_ENCRYPTION_KEY,
+): Promise<string> {
+  if (!passphrase) return token;
+  return SEALED_PREFIX + (await new SecretBox(passphrase).seal(token));
+}
+
+/**
+ * Reverses sealToken. Plain values pass through and are sealed on their next save.
+ * @throws if the value is encrypted and the passphrase is missing or wrong.
+ */
+export async function openToken(
+  stored: string,
+  passphrase = process.env.AUTOPAY_ENCRYPTION_KEY,
+): Promise<string> {
+  if (!stored.startsWith(SEALED_PREFIX)) return stored;
+  if (!passphrase)
+    throw new Error(
+      "The stored HCB token is encrypted: set AUTOPAY_ENCRYPTION_KEY.",
+    );
+  return new SecretBox(passphrase).open(stored.slice(SEALED_PREFIX.length));
+}
+
 /** Reads the token pair from Airtable's "HCB token" row, or undefined if the row is missing/incomplete. */
 export async function readStoredTokens(): Promise<
   { accessToken: string; refreshToken: string } | undefined
@@ -48,7 +80,10 @@ export async function readStoredTokens(): Promise<
   const accessToken = row?.fields["access_token"] as string | undefined;
   const refreshToken = row?.fields["refr_token"] as string | undefined;
   return accessToken && refreshToken
-    ? { accessToken, refreshToken }
+    ? {
+        accessToken: await openToken(accessToken),
+        refreshToken: await openToken(refreshToken),
+      }
     : undefined;
 }
 
@@ -58,8 +93,8 @@ export async function writeStoredTokens(tokens: {
   refreshToken: string;
 }): Promise<void> {
   const fields = {
-    access_token: tokens.accessToken,
-    refr_token: tokens.refreshToken,
+    access_token: await sealToken(tokens.accessToken),
+    refr_token: await sealToken(tokens.refreshToken),
   };
   const [row] = await getRecords(HCB_TOKEN_TABLE, { maxRecords: 1 });
   if (row) await updateRecords(HCB_TOKEN_TABLE, [{ id: row.id, fields }]);

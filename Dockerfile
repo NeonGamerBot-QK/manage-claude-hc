@@ -9,7 +9,8 @@ RUN bun install --frozen-lockfile --production
 COPY . .
 
 # The dashboard must listen on all interfaces to be reachable through the published port.
-ENV DASH_HOST=0.0.0.0 \
+ENV NODE_ENV=production \
+  DASH_HOST=0.0.0.0 \
   DASH_PORT=3100
 
 RUN chown -R bun:bun /app

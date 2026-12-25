@@ -1,6 +1,6 @@
 /**
  * Where HCB sends a member after they approve auto-pay. Both addresses are registered on the HCB
- * OAuth app: http://<live host>/auth/hcb in production, http://localhost:3000/auth/hcb locally.
+ * OAuth app: https://<live host>/auth/hcb in production, http://localhost:3000/auth/hcb locally.
  */
 import { HCB_REDIRECT_URI } from "./hcbCreds";
 
@@ -17,6 +17,6 @@ export function resolveHcbRedirectUri(
     ? new URL(env.HCA_REDIRECT_URI)
     : undefined;
   if (!login || login.hostname === "localhost") return HCB_REDIRECT_URI;
-  // Registered as http; the live site redirects it to https with the query intact.
-  return `http://${login.host}/auth/hcb`;
+  // Always HTTPS: the query carries the authorization code.
+  return `https://${login.host}/auth/hcb`;
 }

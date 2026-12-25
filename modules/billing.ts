@@ -34,6 +34,7 @@ import {
   isAnthropicCharge,
 } from "./hcb";
 import type { HcbDonation, HcbTransaction, PaymentSource } from "./hcb";
+import { listPaymentCodes } from "./paymentText";
 import { LongTermStore, findCoveringPlan, findPlanPayment } from "./longTerm";
 import type Airtable from "airtable";
 
@@ -364,21 +365,26 @@ function messageMatchesPayee(
   message: string,
   paymentCode: string | undefined,
 ): boolean {
-  return Boolean(paymentCode) && message.includes(`PAY-${paymentCode}`);
+  // Only one code allowed: a message listing several people's codes must not pay for each of them.
+  const codes = listPaymentCodes(message);
+  return codes.length === 1 && codes[0] === paymentCode;
 }
 
 // Matches a donation made via the hq-claude-clearinghouse donation page: the amount must
 // match exactly, in the right month, with the payee's own PAY- code embedded in the
 // donation message — no leniency, a donation that doesn't carry the code never counts.
-function findDonationMatch(
+export function findDonationMatch(
   payee: Payee,
   month: string,
   donations: HcbDonation[],
   paymentCode: string | undefined,
+  usedPaymentIds: ReadonlySet<string> = new Set(),
 ): HcbDonation | undefined {
   const expectedCents = Math.round(payee.amountDueMonthly * 100);
   return donations.find(
     (d) =>
+      !d.refunded &&
+      !usedPaymentIds.has(d.id) &&
       d.amount_cents === expectedCents &&
       isSameMonth(d.date, month) &&
       messageMatchesPayee(d.message, paymentCode),
@@ -388,16 +394,18 @@ function findDonationMatch(
 // Matches an incoming disbursement transfer (the source org may or may not be known —
 // see buildDisbursementUrl): same rule as donations — amount + month + the payee's own
 // PAY- code embedded in the transfer memo is required, not just an amount coincidence.
-function findTransferMatch(
+export function findTransferMatch(
   payee: Payee,
   month: string,
   transactions: HcbTransaction[],
   paymentCode: string | undefined,
+  usedPaymentIds: ReadonlySet<string> = new Set(),
 ): HcbTransaction | undefined {
   const expectedCents = Math.round(payee.amountDueMonthly * 100);
   return transactions.find(
     (t) =>
       t.type === "transfer" &&
+      !usedPaymentIds.has(t.id) &&
       t.amount_cents === expectedCents &&
       isSameMonth(t.date, month) &&
       messageMatchesPayee(getTransferText(t), paymentCode),
@@ -426,31 +434,61 @@ async function detectPayment(
   donations: HcbDonation[],
   transactions: HcbTransaction[],
   paymentCode: string | undefined,
+  usedPaymentIds: Set<string>,
 ): Promise<DetectedPayment | undefined> {
   // Prepaid months need no new payment: point at the one that paid the whole plan.
   const plan = await findCoveringPlan(payee.id, month);
   if (plan) return { id: plan.txnId!, date: plan.paidDate! };
 
-  const transfer = findTransferMatch(payee, month, transactions, paymentCode);
-  if (transfer) return { id: transfer.id, date: toDateOnly(transfer.date) };
+  // Each match is claimed with no await in between, so two payees checked at once can't share it.
+  const transfer = findTransferMatch(
+    payee,
+    month,
+    transactions,
+    paymentCode,
+    usedPaymentIds,
+  );
+  if (transfer) {
+    usedPaymentIds.add(transfer.id);
+    return { id: transfer.id, date: toDateOnly(transfer.date) };
+  }
 
-  const donation = findDonationMatch(payee, month, donations, paymentCode);
-  if (donation)
+  const donation = findDonationMatch(
+    payee,
+    month,
+    donations,
+    paymentCode,
+    usedPaymentIds,
+  );
+  if (donation) {
+    usedPaymentIds.add(donation.id);
     return {
       id: donation.id,
       date: toDateOnly(donation.date),
       donationMessage: donation.message,
     };
+  }
 
   const monthly = findMonthlyDonation(
-    donations,
+    donations.filter((d) => !usedPaymentIds.has(d.id)),
     payee.id,
     Math.round(payee.amountDueMonthly * 100),
     month,
   );
-  if (monthly) return { id: monthly.id, date: toDateOnly(monthly.date) };
+  if (monthly) {
+    usedPaymentIds.add(monthly.id);
+    return { id: monthly.id, date: toDateOnly(monthly.date) };
+  }
 
   return undefined;
+}
+
+/**
+ * HCB payment IDs already recorded against someone, so one payment can't be counted again.
+ * @returns The "txn" of every Payments record.
+ */
+async function fetchUsedPaymentIds(): Promise<Set<string>> {
+  return fetchExistingCodes(PAYMENTS_TABLE, "txn");
 }
 
 /** Pulls the digits out of a "PAY-1234" / "REC-1234" style marker in a donation message. */
@@ -702,6 +740,7 @@ async function processPayee(
   donations: HcbDonation[],
   transactions: HcbTransaction[],
   existingPaymentCodes: Set<string>,
+  usedPaymentIds: Set<string>,
   dryRun = false,
   skipSlack = dryRun,
 ): Promise<PayeeOutcome | undefined> {
@@ -727,6 +766,7 @@ async function processPayee(
       donations,
       transactions,
       undefined,
+      usedPaymentIds,
     );
 
     const adoptable = detected?.donationMessage
@@ -763,6 +803,7 @@ async function processPayee(
       donations,
       transactions,
       payment.paymentCode,
+      usedPaymentIds,
     );
     if (detected) {
       if (dryRun) {
@@ -964,11 +1005,13 @@ export async function checkMonthlyPayments(
 
   const month = currentMonthLabel();
   const since = paymentLookbackStart();
-  const [donations, transactions, existingPaymentCodes] = await Promise.all([
-    getHqDonations(since),
-    getHqPaymentTransactions(since),
-    fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
-  ]);
+  const [donations, transactions, existingPaymentCodes, usedPaymentIds] =
+    await Promise.all([
+      getHqDonations(since),
+      getHqPaymentTransactions(since),
+      fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
+      fetchUsedPaymentIds(),
+    ]);
   const outcomes = (
     await Promise.all(
       payees.map((p) =>
@@ -978,6 +1021,7 @@ export async function checkMonthlyPayments(
           donations,
           transactions,
           existingPaymentCodes,
+          usedPaymentIds,
           dryRun,
           skipSlack,
         ),
@@ -1020,9 +1064,10 @@ export async function recordDetectedPayments(
   if (unpaid.length === 0) return [];
 
   const since = paymentLookbackStart();
-  const [donations, transactions] = await Promise.all([
+  const [donations, transactions, usedPaymentIds] = await Promise.all([
     getHqDonations(since),
     getHqPaymentTransactions(since),
+    fetchUsedPaymentIds(),
   ]);
 
   const recorded: string[] = [];
@@ -1036,6 +1081,7 @@ export async function recordDetectedPayments(
         donations,
         transactions,
         payment.paymentCode,
+        usedPaymentIds,
       );
       if (!detected) {
         stillUnpaid.push(entry);
@@ -1056,7 +1102,7 @@ export async function recordDetectedPayments(
   for (const { transfer, members } of findBulkTransferMatches(
     stillUnpaid,
     month,
-    transactions,
+    transactions.filter((tx) => !usedPaymentIds.has(tx.id)),
   )) {
     const detected = { id: transfer.id, date: toDateOnly(transfer.date) };
     for (const { payee, payment } of members) {
@@ -1298,9 +1344,10 @@ export async function getPaymentStatusForEmail(
   const payee = parseUserPayee(user);
   const month = currentMonthLabel();
   const since = paymentLookbackStart();
-  const [donations, transactions] = await Promise.all([
+  const [donations, transactions, usedPaymentIds] = await Promise.all([
     getHqDonations(since),
     getHqPaymentTransactions(since),
+    fetchUsedPaymentIds(),
   ]);
 
   const payment = await findPaymentForMonth(payee, month);
@@ -1325,6 +1372,7 @@ export async function getPaymentStatusForEmail(
     donations,
     transactions,
     payment?.paymentCode,
+    usedPaymentIds,
   );
   if (detected) {
     return [
@@ -1424,17 +1472,20 @@ export async function ensureCurrentMonthPaymentRecord(
     };
   if (dryRun) return { created: false, paid: false, paymentCode: undefined };
 
-  const [donations, transactions, existingCodes] = await Promise.all([
-    getHqDonations(paymentLookbackStart()),
-    getHqPaymentTransactions(paymentLookbackStart()),
-    fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
-  ]);
+  const [donations, transactions, existingCodes, usedPaymentIds] =
+    await Promise.all([
+      getHqDonations(paymentLookbackStart()),
+      getHqPaymentTransactions(paymentLookbackStart()),
+      fetchExistingCodes(PAYMENTS_TABLE, PAYMENT_CODE_FIELD),
+      fetchUsedPaymentIds(),
+    ]);
   const detected = await detectPayment(
     payee,
     month,
     donations,
     transactions,
     undefined,
+    usedPaymentIds,
   );
 
   const paymentCode = generatePaymentCode(existingCodes);
@@ -1574,10 +1625,16 @@ export async function recordLongTermPayments(
       })),
   ];
 
+  // One payment activates one plan, and a payment already counted elsewhere activates none.
+  const usedPaymentIds = await fetchUsedPaymentIds();
+  for (const plan of await store.listPlans())
+    if (plan.txnId) usedPaymentIds.add(plan.txnId);
+
   const activated: string[] = [];
   for (const plan of pending) {
-    const payment = findPlanPayment(plan, payments);
+    const payment = findPlanPayment(plan, payments, usedPaymentIds);
     if (!payment) continue;
+    usedPaymentIds.add(payment.id);
     const payee = await loadPayeeForUser(plan.userId);
     const now = new Date();
     const month = currentMonthLabel();

@@ -14,7 +14,13 @@ import { LongTermService } from "./server/longTerm";
 import { LongTermStore } from "../modules/longTerm";
 import { MemberHcbClient } from "../modules/autopayHcb";
 import { isInsufficientFunds, reportShortfall } from "../modules/shortfall";
-import { Authenticator, loadAuthConfig, type SessionUser } from "./server/auth";
+import {
+  Authenticator,
+  isDashboardLocked,
+  loadAuthConfig,
+  page,
+  type SessionUser,
+} from "./server/auth";
 import { HcbConnector } from "./server/hcbConnect";
 import { DemoAutopay } from "./server/demoAutopay";
 import { DemoStore } from "./server/demoStore";
@@ -46,10 +52,14 @@ const store = await createStore();
 const authConfig =
   process.env.DASH_AUTH === "off" ? undefined : loadAuthConfig();
 const authenticator = authConfig ? new Authenticator(authConfig) : undefined;
+// Fails closed, without taking down the Slack bot that shares this process (see start.ts).
+const isLocked = isDashboardLocked(process.env, useDemoData);
 console.log(
   authenticator
     ? "[dashboard] Hack Club Auth login enabled."
-    : "[dashboard] WARNING: auth is OFF (DASH_AUTH=off or no HCA_CLIENT_ID/HCA_CLIENT_SECRET) — anyone who can reach this port is an admin.",
+    : isLocked
+      ? "[dashboard] ERROR: login isn't configured, so every request is refused. Set HCA_CLIENT_ID and HCA_CLIENT_SECRET (or DASH_AUTH=off for local use only)."
+      : "[dashboard] WARNING: auth is OFF — anyone who can reach this port is an admin.",
 );
 
 // Member auto-pay needs HCB_CLIENT_ID, HCB_CLIENT_SECRET and AUTOPAY_ENCRYPTION_KEY; without them the page just says it's unavailable.
@@ -73,9 +83,12 @@ const demoUser: SessionUser | undefined =
         role: process.env.DASH_DEMO_ROLE === "admin" ? "admin" : "member",
       }
     : undefined;
+// Without getUser the API treats everyone as the local admin, so a locked dashboard needs one.
 const getUser = authenticator
   ? (request: Request) => authenticator.getUser(request)
-  : demoUser && (() => demoUser);
+  : isLocked
+    ? () => undefined
+    : demoUser && (() => demoUser);
 const hcbConnector =
   autopayStore && autopay instanceof AutopayManager
     ? new HcbConnector(
@@ -103,8 +116,13 @@ const demoConnect = async (request: Request) => {
 // With auth off these routes still exist but just send you home, so links to /login never 404.
 const goHome = () =>
   new Response(null, { status: 302, headers: { Location: "/" } });
+// The app sends signed-out visitors to /login, so going home while locked would loop forever.
+const explainLock = () =>
+  page("Sign-in isn't set up on this server.", 503, "/", "Retry");
 const authRoutes = {
-  "/login": { GET: authenticator?.login ?? goHome },
+  "/login": {
+    GET: authenticator?.login ?? (isLocked ? explainLock : goHome),
+  },
   "/oauth/callback": { GET: authenticator?.callback ?? goHome },
   "/logout": {
     POST: authenticator?.logout ?? (() => new Response(null, { status: 204 })),
