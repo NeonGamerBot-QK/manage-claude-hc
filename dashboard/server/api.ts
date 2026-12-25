@@ -318,10 +318,15 @@ export function createApiRoutes(
         member,
       ),
       POST: handle(async (request, user) => {
-        if (!longTerm) throw new ValidationError("Long term payment isn't available.");
+        if (!longTerm)
+          throw new ValidationError("Long term payment isn't available.");
         const body = await readJsonObject(request);
         return longTerm
-          .start(await requireOwnUserId(user), Number(body["months"]), String(body["confirmation"] ?? ""))
+          .start(
+            await requireOwnUserId(user),
+            Number(body["months"]),
+            String(body["confirmation"] ?? ""),
+          )
           .catch((error: Error) => {
             throw new ValidationError(error.message);
           });
@@ -383,10 +388,11 @@ export function createApiRoutes(
         const patch = parseUserPatch(await readJsonObject(request));
         // A running long-term plan locks the plan type.
         if (patch.premium !== undefined && (await longTerm?.isLocked(id)))
-          throw new ValidationError("They have a long-term plan, so their plan type is locked.");
+          throw new ValidationError(
+            "They have a long-term plan, so their plan type is locked.",
+          );
         return store.updateUser(id, patch);
-      }
-      ),
+      }),
       DELETE: handle(async (request) =>
         store.deleteUser(requireRecordId(request.params.id)),
       ),
