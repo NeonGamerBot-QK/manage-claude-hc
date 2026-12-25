@@ -21,19 +21,35 @@ describe("dev preview", () => {
   test("is off unless switched on, and always off in production", () => {
     expect(isDevMode({})).toBe(false);
     expect(isDevMode({ DASH_DEV_MODE: "true" })).toBe(true);
-    expect(isDevMode({ DASH_DEV_MODE: "true", NODE_ENV: "production" })).toBe(false);
+    expect(isDevMode({ DASH_DEV_MODE: "true", NODE_ENV: "production" })).toBe(
+      false,
+    );
   });
 
   test("shows the amount, names and memos", () => {
-    const preview = buildDevPreview("recA", target, { sourceOrgName: "Club", enabled: true }, link);
-    expect(preview.pull).toMatchObject({ amountUsd: 8, from: "Club", nameAndMemo: "Claude December 2026 PAY-1234" });
+    const preview = buildDevPreview(
+      "recA",
+      target,
+      { sourceOrgName: "Club", enabled: true },
+      link,
+    );
+    expect(preview.pull).toMatchObject({
+      amountUsd: 8,
+      from: "Club",
+      nameAndMemo: "Claude December 2026 PAY-1234",
+    });
     expect(preview.pull.skippedBecause).toBeUndefined();
     expect(preview.donation.donorName).toBe("ada [SUB-recA]");
   });
 
   test("says why nothing would be pulled", () => {
-    expect(buildDevPreview("recA", { ...target, paid: true }, undefined, link).pull.skippedBecause).toContain("already covered");
-    expect(buildDevPreview("recA", target, undefined, link).pull.skippedBecause).toBe("auto-pay is off");
+    expect(
+      buildDevPreview("recA", { ...target, paid: true }, undefined, link).pull
+        .skippedBecause,
+    ).toContain("already covered");
+    expect(
+      buildDevPreview("recA", target, undefined, link).pull.skippedBecause,
+    ).toBe("auto-pay is off");
   });
 });
 
@@ -41,7 +57,11 @@ describe("forced pull", () => {
   async function connectedStore() {
     const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
     await store.saveLogin("recA", { accessToken: "a", refreshToken: "r" });
-    await store.setSource("recA", { orgId: "org_1", orgName: "Club", enabled: true });
+    await store.setSource("recA", {
+      orgId: "org_1",
+      orgName: "Club",
+      enabled: true,
+    });
     return store;
   }
 
@@ -66,7 +86,9 @@ describe("forced pull", () => {
         throw new Error("Amount exceeds balance");
       },
     };
-    await expect(forceDevPull({ store, hcb }, "recA", target)).rejects.toThrow("balance");
+    await expect(forceDevPull({ store, hcb }, "recA", target)).rejects.toThrow(
+      "balance",
+    );
     expect(await store.listAttempts("recA", "December 2026")).toHaveLength(0);
   });
 });
