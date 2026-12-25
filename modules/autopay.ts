@@ -38,11 +38,7 @@ import {
   type AutopayAccount,
   type AutopayAttempt,
 } from "./autopayStore";
-import {
-  buildAuthorizeUrl,
-  exchangeAuthCode,
-  getHcbClient,
-} from "./hcbCreds";
+import { buildAuthorizeUrl, exchangeAuthCode, getHcbClient } from "./hcbCreds";
 import { resolveHcbRedirectUri } from "./hcbRedirect";
 
 const RECENT_ATTEMPTS_SHOWN = 6;
@@ -151,11 +147,9 @@ async function resolveSubmittedAttempt(
     attempt.outgoingTxId,
   );
   if (isFailedTransferStatus(status)) {
-    await deps.store.updateAttempt(
-      attempt.id,
-      "declined",
-      { detail: `HCB ${status} the transfer` },
-    );
+    await deps.store.updateAttempt(attempt.id, "declined", {
+      detail: `HCB ${status} the transfer`,
+    });
     return "failed";
   }
   if (status === "completed") {
@@ -386,11 +380,11 @@ export class AutopayManager implements AutopayService {
     const attempts: AutopayAttemptRow[] = (
       await this.store.listRecentAttempts(userId, RECENT_ATTEMPTS_SHOWN)
     ).map((attempt) => ({
-        month: attempt.month,
-        at: attempt.at,
-        outcome: attempt.outcome,
-        detail: attempt.detail,
-      }));
+      month: attempt.month,
+      at: attempt.at,
+      outcome: attempt.outcome,
+      detail: attempt.detail,
+    }));
     return {
       available: true,
       connected: Boolean(account),
@@ -399,8 +393,9 @@ export class AutopayManager implements AutopayService {
       sourceOrgName: account?.sourceOrgName,
       enabled: Boolean(account?.enabled),
       needsReconnect: Boolean(account?.needsReconnect),
-      failuresThisMonth: failuresOf(await this.store.listAttempts(userId, month))
-        .length,
+      failuresThisMonth: failuresOf(
+        await this.store.listAttempts(userId, month),
+      ).length,
       maxFailures: AUTOPAY_MAX_FAILURES,
       attempts,
     };
@@ -421,7 +416,8 @@ export class AutopayManager implements AutopayService {
     const org = (await this.listOrgs(userId)).find(
       (candidate) => candidate.id === input.sourceOrgId,
     );
-    if (!org) throw new Error("You need to be a manager of that HCB organization.");
+    if (!org)
+      throw new Error("You need to be a manager of that HCB organization.");
     await this.store.setSource(userId, {
       orgId: org.id,
       orgName: org.name,
