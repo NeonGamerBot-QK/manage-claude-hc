@@ -134,7 +134,6 @@ export interface SelfView {
   payInstructions?: PaymentInstructions;
 }
 
-
 /** One HCB organization the member can pull from. */
 export interface HcbOrgOption {
   id: string;
