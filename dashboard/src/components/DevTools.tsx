@@ -53,9 +53,12 @@ export function DevTools() {
           ["From", preview.pull.from],
           ["To", preview.pull.to],
           ["Title", preview.pull.nameAndMemo],
-          ["Right now", preview.pull.skippedBecause
-            ? `Nothing pulled: ${preview.pull.skippedBecause}`
-            : "Would be pulled"],
+          [
+            "Right now",
+            preview.pull.skippedBecause
+              ? `Nothing pulled: ${preview.pull.skippedBecause}`
+              : "Would be pulled",
+          ],
         ]
       : preview && shown === "donation"
         ? [
@@ -67,15 +70,31 @@ export function DevTools() {
         : [];
 
   return (
-    <Card title="Dev tools" description="The two tests only preview. Force real pull moves money.">
+    <Card
+      title="Dev tools"
+      description="The two tests only preview. Force real pull moves money."
+    >
       <div className="row" style={{ flexWrap: "wrap" }}>
-        <button type="button" className="btn btn-outline dev-button" onClick={() => void show("pull")}>
+        <button
+          type="button"
+          className="btn btn-outline dev-button"
+          onClick={() => void show("pull")}
+        >
           Test auto-pay pull
         </button>
-        <button type="button" className="btn btn-outline dev-button" onClick={() => void show("donation")}>
+        <button
+          type="button"
+          className="btn btn-outline dev-button"
+          onClick={() => void show("donation")}
+        >
           Test monthly donation
         </button>
-        <button type="button" className="btn btn-outline dev-button" disabled={pulling} onClick={() => void forcePull()}>
+        <button
+          type="button"
+          className="btn btn-outline dev-button"
+          disabled={pulling}
+          onClick={() => void forcePull()}
+        >
           {pulling ? "Sending…" : "Force real pull"}
         </button>
       </div>
