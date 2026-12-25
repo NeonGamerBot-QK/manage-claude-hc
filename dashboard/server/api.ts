@@ -7,12 +7,12 @@ import type {
   DashboardStore,
   NewInviteInput,
   PaymentPatch,
-  PublicStatus,
   SelfView,
   UserPatch,
 } from "../types";
 import type { SessionUser } from "./auth";
 
+import { needsAutopaySetup } from "./autopayPrompt";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SLACK_ID_PATTERN = /^[UW][A-Z0-9]+$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -286,20 +286,27 @@ export function createApiRoutes(
           slackId: user.slackId,
         });
         if (!userId) return { linked: false };
-        const [person, payInstructions] = await Promise.all([
+        const [person, payInstructions, askForAutopay] = await Promise.all([
           store.getPersonView(userId),
           store.getPaymentInstructions(userId).catch(() => undefined),
+          // A failed lookup only means no popup; the page itself still loads.
+          (async () =>
+            autopay
+              ? needsAutopaySetup(
+                  await store.hasPaymentFlag(userId),
+                  await autopay.getStatus(userId),
+                )
+              : false)().catch(() => false),
         ]);
-        return { linked: true, person, payInstructions };
+        return {
+          linked: true,
+          person,
+          payInstructions,
+          needsAutopaySetup: askForAutopay,
+        };
       }, member),
     },
     "/api/stats": { GET: handle(() => store.getPublicStats(), member) },
-    "/api/public-status": {
-      GET: handle(async (): Promise<PublicStatus> => {
-        const { config: _config, ...status } = await store.getStatus();
-        return status;
-      }, member),
-    },
     "/api/autopay": {
       GET: handle(
         async (_request, user) =>

@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { AlertTriangle, Link2 } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import type { AutopayAttemptRow, AutopayStatus } from "../../types";
 import { api } from "../lib/api";
 import { formatDate } from "../lib/format";
 import { useResource } from "../lib/hooks";
+import { DevTools } from "../components/DevTools";
 import { ErrorNote } from "../components/ErrorNote";
+import { HcbConnectButton } from "../components/HcbConnectButton";
 import { PageHeader } from "../components/PageHeader";
 import { Badge, type BadgeVariant } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
@@ -63,14 +65,8 @@ export function AutopayPage() {
         <>
           <Card title="How it works">
             <p style={{ margin: 0 }}>
-              Connect your HCB account, pick the organization to pay from, and
-              each month we transfer your seat price to the Claude clearinghouse
-              as you. If a transfer is declined we retry about a day later;{" "}
-              <strong>
-                {data.maxFailures} failed attempts in a month deactivate your
-                Claude access
-              </strong>{" "}
-              and alerts neon.
+              If you got HCB money, your payment will come on time and there will
+              be less issues!
             </p>
           </Card>
           {data.needsReconnect && (
@@ -97,27 +93,23 @@ export function AutopayPage() {
                 : "Not connected"
             }
             action={
-              <a className="btn btn-outline btn-sm" href="/hcb/connect">
-                <Link2 size={14} />{" "}
-                {data.connected ? "Reconnect" : "Connect HCB"}
-              </a>
+              <HcbConnectButton connected={data.connected} />
             }
           >
             {data.connected ? (
               <OrgPicker
                 status={data}
                 busy={busy}
-                onSave={(sourceOrgId, enabled) =>
+                onSave={(sourceOrgId) =>
                   run(
-                    () => api.saveAutopay({ sourceOrgId, enabled }),
-                    enabled ? "Auto-pay is on" : "Auto-pay is off",
+                    () => api.saveAutopay({ sourceOrgId, enabled: true }),
+                    "Auto-pay is on",
                   )
                 }
               />
             ) : (
               <p className="muted" style={{ margin: 0 }}>
-                You'll be sent to HCB to approve access, then back here to
-                choose an organization.
+                You'll be sent to HCB to approve access, then back here to choose an organization.
               </p>
             )}
             {data.connected && (
@@ -167,6 +159,7 @@ export function AutopayPage() {
           </Card>
         </>
       )}
+      <DevTools />
     </>
   );
 }
@@ -179,7 +172,7 @@ function OrgPicker({
 }: {
   status: AutopayStatus;
   busy: boolean;
-  onSave: (sourceOrgId: string, enabled: boolean) => void;
+  onSave: (sourceOrgId: string) => void;
 }) {
   const orgs = useResource(api.autopayOrgs);
   const [selected, setSelected] = useState(status.sourceOrgId ?? "");
@@ -191,7 +184,7 @@ function OrgPicker({
         <ErrorNote message={orgs.error} onRetry={() => void orgs.reload()} />
       )}
       <label className="stack" style={{ gap: "0.375rem" }}>
-        <span>Pull from</span>
+        <span>Pull from (organizations you manage)</span>
         <select
           className="select"
           style={{ width: "100%" }}
@@ -199,7 +192,7 @@ function OrgPicker({
           disabled={busy || !orgs.data}
           onChange={(event) => {
             setSelected(event.target.value);
-            onSave(event.target.value, status.enabled);
+            onSave(event.target.value);
           }}
         >
           {!choice && <option value="">Choose an organization…</option>}
@@ -217,14 +210,13 @@ function OrgPicker({
           ))}
         </select>
       </label>
+      <p className="stat-note">
+        Choosing an organization starts monthly payments. To stop, disconnect
+        HCB.
+      </p>
       <div className="row-between">
         <span>Automatically pay each month</span>
-        <Switch
-          label="Auto-pay"
-          checked={status.enabled}
-          disabled={busy || !choice}
-          onChange={(enabled) => onSave(choice, enabled)}
-        />
+        <Switch label="Auto-pay" checked disabled onChange={() => {}} />
       </div>
     </div>
   );

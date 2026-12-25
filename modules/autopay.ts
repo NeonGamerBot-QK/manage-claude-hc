@@ -23,6 +23,7 @@ import {
   TEST_EMAIL,
   TEST_MODE,
 } from "./config";
+import { isInsufficientFunds, reportShortfall } from "./shortfall";
 import {
   HcbReconnectError,
   MemberHcbClient,
@@ -31,18 +32,23 @@ import {
 } from "./autopayHcb";
 import {
   AutopayStore,
+  airtableTables,
   FAILURE_OUTCOMES,
   SecretBox,
   type AutopayAccount,
   type AutopayAttempt,
 } from "./autopayStore";
-import { buildAuthorizeUrl, exchangeAuthCode, getHcbClient } from "./hcbCreds";
+import {
+  buildAuthorizeUrl,
+  exchangeAuthCode,
+  getHcbClient,
+} from "./hcbCreds";
+import { resolveHcbRedirectUri } from "./hcbRedirect";
 
 const RECENT_ATTEMPTS_SHOWN = 6;
 
-/** Where HCB sends the member back after they approve access. Must be registered on the HCB OAuth app. */
-export const HCB_DASH_REDIRECT_URI =
-  process.env.HCB_DASH_REDIRECT_URI ?? "http://localhost:3100/hcb/callback";
+/** Where HCB sends the member back after they approve access. */
+export const HCB_DASH_REDIRECT_URI = resolveHcbRedirectUri();
 
 /** Everything the engine needs from the outside world; tests swap these for fakes. */
 export interface AutopayDeps {
@@ -62,6 +68,12 @@ export interface AutopayDeps {
   }>;
   deactivate(userId: string, reason: string, dryRun: boolean): Promise<void>;
   dmUser(slackId: string | undefined, text: string): Promise<void>;
+  /** Called when the member's org can't afford the transfer. Must not throw. */
+  reportShortfall(shortfall: {
+    userId: string;
+    email: string;
+    detail: string;
+  }): Promise<void>;
   now(): Date;
 }
 
@@ -107,8 +119,10 @@ async function handleFailure(
   detail: string,
   dryRun: boolean,
 ): Promise<void> {
-  const attempts = deps.store.listAttempts(userId, target.month);
+  const attempts = await deps.store.listAttempts(userId, target.month);
   const failureCount = failuresOf(attempts).length;
+  if (isInsufficientFunds(detail))
+    await deps.reportShortfall({ userId, email: target.email, detail });
 
   if (failureCount >= AUTOPAY_MAX_FAILURES) {
     // The deactivation itself DMs the person, so no separate message here.
@@ -137,15 +151,15 @@ async function resolveSubmittedAttempt(
     attempt.outgoingTxId,
   );
   if (isFailedTransferStatus(status)) {
-    deps.store.updateAttempt(
+    await deps.store.updateAttempt(
       attempt.id,
       "declined",
-      `HCB ${status} the transfer`,
+      { detail: `HCB ${status} the transfer` },
     );
     return "failed";
   }
   if (status === "completed") {
-    deps.store.updateAttempt(attempt.id, "settled");
+    await deps.store.updateAttempt(attempt.id, "settled");
     return "settled";
   }
   return "pending";
@@ -160,7 +174,7 @@ async function processAccount(
   if (target.deactivated || target.paid) return;
   if (TEST_MODE && target.email !== TEST_EMAIL) return;
 
-  const attempts = deps.store.listAttempts(account.userId, target.month);
+  const attempts = await deps.store.listAttempts(account.userId, target.month);
 
   const submitted = attempts.find((attempt) => attempt.outcome === "submitted");
   if (submitted) {
@@ -214,6 +228,15 @@ async function processAccount(
     return;
   }
 
+  // Logged before the money moves: if saving the result fails, this "submitted" row blocks
+  // any further pull, so a storage outage can never cause a second charge.
+  const attemptId = await deps.store.recordAttempt({
+    userId: account.userId,
+    month: target.month,
+    at: deps.now().toISOString(),
+    outcome: "submitted",
+  });
+
   let transfer: CreatedTransfer;
   try {
     transfer = await deps.hcb.createTransfer(account.userId, {
@@ -225,45 +248,27 @@ async function processAccount(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const outcome = error instanceof HcbReconnectError ? "error" : "declined";
-    deps.store.recordAttempt({
-      userId: account.userId,
-      month: target.month,
-      at: deps.now().toISOString(),
-      outcome,
-      detail,
-    });
+    await deps.store.updateAttempt(attemptId, outcome, { detail });
     console.error(`[autopay] pull failed for ${target.email}: ${detail}`);
     await handleFailure(deps, account.userId, target, detail, dryRun);
     return;
   }
 
-  if (isFailedTransferStatus(transfer.status)) {
-    deps.store.recordAttempt({
-      userId: account.userId,
-      month: target.month,
-      at: deps.now().toISOString(),
-      outcome: "declined",
-      transferId: transfer.id,
-      outgoingTxId: transfer.outgoingTransactionId,
-      detail: `HCB ${transfer.status} the transfer`,
-    });
-    await handleFailure(
-      deps,
-      account.userId,
-      target,
-      `HCB ${transfer.status} the transfer`,
-      dryRun,
-    );
-    return;
-  }
-  deps.store.recordAttempt({
-    userId: account.userId,
-    month: target.month,
-    at: deps.now().toISOString(),
+  const ids = {
     transferId: transfer.id,
     outgoingTxId: transfer.outgoingTransactionId,
-    outcome: transfer.status === "completed" ? "settled" : "submitted",
-  });
+  };
+  if (isFailedTransferStatus(transfer.status)) {
+    const detail = `HCB ${transfer.status} the transfer`;
+    await deps.store.updateAttempt(attemptId, "declined", { ...ids, detail });
+    await handleFailure(deps, account.userId, target, detail, dryRun);
+    return;
+  }
+  await deps.store.updateAttempt(
+    attemptId,
+    transfer.status === "completed" ? "settled" : "submitted",
+    ids,
+  );
   console.log(
     `[autopay] pulled $${(target.amountCents / 100).toFixed(2)} for ${target.email} (transfer ${transfer.id}, ${transfer.status})`,
   );
@@ -323,6 +328,7 @@ export async function createDefaultDeps(
     dmUser: async (slackId, text) => {
       if (slackId) await slack.sendSlackDm(slackId, text);
     },
+    reportShortfall,
     now: () => new Date(),
   };
 }
@@ -331,10 +337,7 @@ export async function createDefaultDeps(
 export function createAutopayStoreFromEnv(): AutopayStore | undefined {
   const passphrase = process.env.AUTOPAY_ENCRYPTION_KEY;
   if (!passphrase || !getHcbClient()) return undefined;
-  return new AutopayStore(
-    process.env.AUTOPAY_DB_PATH ?? "autopay.sqlite",
-    new SecretBox(passphrase),
-  );
+  return new AutopayStore(airtableTables, new SecretBox(passphrase));
 }
 
 /** The member-facing side: connecting an HCB login, picking the source org, reading status. */
@@ -380,9 +383,9 @@ export class AutopayManager implements AutopayService {
       month: "long",
       year: "numeric",
     });
-    const attempts: AutopayAttemptRow[] = this.store
-      .listRecentAttempts(userId, RECENT_ATTEMPTS_SHOWN)
-      .map((attempt) => ({
+    const attempts: AutopayAttemptRow[] = (
+      await this.store.listRecentAttempts(userId, RECENT_ATTEMPTS_SHOWN)
+    ).map((attempt) => ({
         month: attempt.month,
         at: attempt.at,
         outcome: attempt.outcome,
@@ -396,7 +399,7 @@ export class AutopayManager implements AutopayService {
       sourceOrgName: account?.sourceOrgName,
       enabled: Boolean(account?.enabled),
       needsReconnect: Boolean(account?.needsReconnect),
-      failuresThisMonth: failuresOf(this.store.listAttempts(userId, month))
+      failuresThisMonth: failuresOf(await this.store.listAttempts(userId, month))
         .length,
       maxFailures: AUTOPAY_MAX_FAILURES,
       attempts,
@@ -410,7 +413,7 @@ export class AutopayManager implements AutopayService {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** Saves the chosen source org. The id must be one of the member's own orgs, as HCB reports them. */
+  /** Saves the chosen source org. The id must be an org the member manages, as HCB reports it. */
   async configure(
     userId: string,
     input: AutopayConfigInput,
@@ -418,16 +421,17 @@ export class AutopayManager implements AutopayService {
     const org = (await this.listOrgs(userId)).find(
       (candidate) => candidate.id === input.sourceOrgId,
     );
-    if (!org) throw new Error("That HCB organization isn't one of yours.");
-    this.store.setSource(userId, {
+    if (!org) throw new Error("You need to be a manager of that HCB organization.");
+    await this.store.setSource(userId, {
       orgId: org.id,
       orgName: org.name,
-      enabled: input.enabled,
+      // Always on once an org is chosen; disconnecting HCB is how to stop.
+      enabled: true,
     });
     return this.getStatus(userId);
   }
 
   async disconnect(userId: string): Promise<void> {
-    this.store.deleteAccount(userId);
+    await this.store.deleteAccount(userId);
   }
 }

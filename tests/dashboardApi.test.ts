@@ -293,7 +293,6 @@ describe("members vs admins", () => {
       "/api/me",
       "/api/self",
       "/api/stats",
-      "/api/public-status",
       "/api/autopay",
     ] as const) {
       expect((await get(routes, path)).status).toBe(200);
@@ -344,13 +343,9 @@ describe("members vs admins", () => {
     expect(text).toContain("seatsPaid");
   });
 
-  test("public status hides the configuration table", async () => {
+  test("members can't read bot status", async () => {
     const routes = createApiRoutes(new DemoStore(), () => member);
-    expect(
-      Object.keys(
-        (await (await get(routes, "/api/public-status")).json()) as object,
-      ),
-    ).not.toContain("config");
+    expect((await get(routes, "/api/status")).status).toBe(403);
   });
 
   test("auto-pay reports unavailable (not an error) when the server isn't configured", async () => {

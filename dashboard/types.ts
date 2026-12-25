@@ -118,11 +118,15 @@ export interface PaymentInstructions {
   /** PAY- code to put in the HCB memo so the payment is matched automatically. */
   code: string;
   donationUrl: string;
+  /** Same donation page in monthly (recurring) mode. */
+  monthlyDonationUrl: string;
   transferUrl: string;
 }
 
 /** Everything the member "My Claude" page shows. */
 export interface SelfView {
+  /** Flagged and without working auto-pay: show the setup popup. */
+  needsAutopaySetup?: boolean;
   /** False when no Claude user matches this login (by Slack ID or email). */
   linked: boolean;
   person?: PersonView;
@@ -130,8 +134,6 @@ export interface SelfView {
   payInstructions?: PaymentInstructions;
 }
 
-/** A member-safe slice of the bot status (no configuration details). */
-export type PublicStatus = Omit<BotStatus, "config">;
 
 /** One HCB organization the member can pull from. */
 export interface HcbOrgOption {
@@ -275,10 +277,30 @@ export interface DashboardStore {
   getStatus(): Promise<BotStatus>;
   /** The Claude user matching a signed-in identity (Slack ID first, then email), if any. */
   findUserId(identity: Identity): Promise<string | undefined>;
+  /** True when the member's "No Payment history" checkbox is ticked. */
+  hasPaymentFlag(userId: string): Promise<boolean>;
   /** Aggregate, anonymous numbers any member may see (mirrors the Slack stats page). */
   getPublicStats(): Promise<OverviewStats>;
   /** How to pay this month by hand, or undefined if already paid / no PAY- code yet. */
   getPaymentInstructions(
     userId: string,
   ): Promise<PaymentInstructions | undefined>;
+}
+
+/** What the dev-mode test buttons show. */
+export interface DevPreview {
+  pull: {
+    amountUsd: number;
+    from: string;
+    to: string;
+    nameAndMemo: string;
+    /** Set when auto-pay wouldn't pull right now. */
+    skippedBecause?: string;
+  };
+  donation: {
+    amountUsd: number;
+    donorName: string;
+    memo: string;
+    url: string;
+  };
 }

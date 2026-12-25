@@ -57,14 +57,8 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-// Members get exactly what the Slack bot offers everyone (own payments, funding stats, status) plus auto-pay.
-const MEMBER_NAV_GROUPS: NavGroup[] = [
-  ACCOUNT_GROUP,
-  {
-    label: "System",
-    items: [{ route: "status", label: "Bot status", icon: Settings2 }],
-  },
-];
+// Members get their own pages only. Bot status is for admins.
+const MEMBER_NAV_GROUPS: NavGroup[] = [ACCOUNT_GROUP];
 
 /** Single source of truth for navigation: the sidebar, the header breadcrumb and route gating all read it. */
 export function navGroupsFor(

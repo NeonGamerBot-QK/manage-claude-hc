@@ -10,6 +10,11 @@ import {
   isInviteCode,
 } from "./paymentCodes";
 import { demoteToNoClaude } from "./claude";
+import {
+  buildMonthlyDonationUrl,
+  findMonthlyDonation,
+  hasActiveMonthlyDonation,
+} from "./monthlyDonation";
 import { sendSlackDm } from "./slack";
 import {
   ADMIN_SLACK_ID,
@@ -201,7 +206,10 @@ export function currentMonthLabel(): string {
 function paymentLookbackStart(): Date {
   const now = new Date();
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  return new Date(startOfMonth.getTime() - 2 * 24 * 60 * 60 * 1000);
+  const beforeMonth = startOfMonth.getTime() - 2 * 24 * 60 * 60 * 1000;
+  // Also reach back far enough to see last month's charge from a monthly donor.
+  const lastCharge = now.getTime() - 40 * 24 * 60 * 60 * 1000;
+  return new Date(Math.min(beforeMonth, lastCharge));
 }
 
 // Embeds the PAY-<code> marker in the donation message so messageMatchesPayee can find this
@@ -428,6 +436,14 @@ async function detectPayment(
       date: toDateOnly(donation.date),
       donationMessage: donation.message,
     };
+
+  const monthly = findMonthlyDonation(
+    donations,
+    payee.id,
+    Math.round(payee.amountDueMonthly * 100),
+    month,
+  );
+  if (monthly) return { id: monthly.id, date: toDateOnly(monthly.date) };
 
   return undefined;
 }
@@ -687,6 +703,12 @@ async function processPayee(
   if (rawPayee.claudeUserIds.length === 0) return undefined;
 
   const payee: Payee = rawPayee;
+  // Their next charge may land later in the month, so don't chase them in the meantime.
+  const isMonthlyDonor = hasActiveMonthlyDonation(
+    donations,
+    payee.id,
+    Math.round(payee.amountDueMonthly * 100),
+  );
 
   let payment = await findPaymentForMonth(payee, month);
 
@@ -721,7 +743,7 @@ async function processPayee(
         detected,
         existingPaymentCodes,
         dryRun,
-        skipSlack,
+        skipSlack || isMonthlyDonor,
       );
     }
     return { payee, updated: true, paid: Boolean(detected) };
@@ -764,6 +786,12 @@ async function processPayee(
   }
 
   if (payment.demoted) return { payee, updated: false, paid: false };
+  if (isMonthlyDonor) {
+    console.log(
+      `[billing] ${payee.label}: waiting on their monthly donation for ${month}`,
+    );
+    return { payee, updated: recordUpdated, paid: false };
+  }
 
   // One escalation step per run at most. Only "Late One" waits until the record is old enough;
   // gating on age is what guarantees it can never land an hour after a record was created, whatever
@@ -1324,6 +1352,7 @@ export interface UserPaymentInfo {
   /** The PAY- code of this month's record, to quote to the person. */
   displayCode: string;
   donationUrl: string;
+  monthlyDonationUrl: string;
   transferUrl: string;
 }
 
@@ -1352,6 +1381,12 @@ export async function getUserPaymentInfo(
     amountDueMonthly: payee.amountDueMonthly,
     displayCode: `PAY-${paymentCode}`,
     donationUrl: await buildDonationUrl(payee, payee.label, month, paymentCode),
+    monthlyDonationUrl: buildMonthlyDonationUrl(
+      await getHqDonationLink(),
+      payee.id,
+      payee.label,
+      payee.amountDueMonthly,
+    ),
     transferUrl: buildDisbursementUrl(payee, month, paymentCode),
   };
 }
@@ -1442,13 +1477,22 @@ export async function getAutopayTarget(
   );
   const record = await getRecord(CLAUDE_USERS_TABLE, userId);
   const payee = parseUserPayee(record);
+  const amountCents = Math.round(payee.amountDueMonthly * 100);
+  // A running monthly donation will cover this month, so pulling as well would charge twice.
+  const coveredByDonation =
+    !paid &&
+    hasActiveMonthlyDonation(
+      await getHqDonations(paymentLookbackStart()),
+      payee.id,
+      amountCents,
+    );
   return {
     email: payee.label,
     slackId: payee.payingSlackId,
     deactivated: Boolean(record.fields["account deactivated"]),
     month: currentMonthLabel(),
-    paid,
-    amountCents: Math.round(payee.amountDueMonthly * 100),
+    paid: paid || coveredByDonation,
+    amountCents,
     paymentCode,
   };
 }

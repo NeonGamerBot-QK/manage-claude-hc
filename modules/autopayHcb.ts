@@ -52,7 +52,7 @@ export class MemberHcbClient {
       });
       await this.store.saveTokens(userId, next);
     } catch (error) {
-      this.store.setNeedsReconnect(userId, true);
+      await this.store.setNeedsReconnect(userId, true);
       throw new HcbReconnectError(
         `HCB login expired (${error instanceof Error ? error.message : error}).`,
       );
@@ -93,7 +93,7 @@ export class MemberHcbClient {
       response = await call((await this.store.getAccount(userId))!.accessToken);
     }
     if (response.status === 401) {
-      this.store.setNeedsReconnect(userId, true);
+      await this.store.setNeedsReconnect(userId, true);
       throw new HcbReconnectError("HCB rejected the stored login.");
     }
     return response;
@@ -126,18 +126,42 @@ export class MemberHcbClient {
     }
   }
 
-  /** Organizations the member belongs to, with balances where HCB shares them. */
+  /**
+   * Organizations where the member is a manager, with balances where HCB shares them. HCB only
+   * lets managers send transfers. An org whose role can't be read is left out.
+   */
   async listOrgs(userId: string): Promise<HcbOrgOption[]> {
+    const me = (await this.json(userId, "/user")) as { id: string };
     const orgs = (await this.json(
       userId,
       "/user/organizations?expand=balance_cents",
     )) as { id: string; name: string; slug: string; balance_cents?: number }[];
-    return orgs.map((org) => ({
-      id: org.id,
-      name: org.name,
-      slug: org.slug,
-      balanceCents: org.balance_cents,
-    }));
+    const managed = await Promise.all(
+      orgs.map(async (org) => {
+        try {
+          // The list doesn't carry roles; only the single-org view includes its members.
+          const detail = (await this.json(
+            userId,
+            `/organizations/${encodeURIComponent(org.id)}?expand=users`,
+          )) as { users?: { id: string; role: string }[] };
+          return detail.users?.some(
+            (member) => member.id === me.id && member.role === "manager",
+          );
+        } catch (error) {
+          if (error instanceof HcbReconnectError) throw error;
+          console.warn(`[autopay] couldn't read the role in ${org.slug}:`, error);
+          return false;
+        }
+      }),
+    );
+    return orgs
+      .filter((_, index) => managed[index])
+      .map((org) => ({
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        balanceCents: org.balance_cents,
+      }));
   }
 
   /** Sends money from one of the member's orgs to another org, as the member. */

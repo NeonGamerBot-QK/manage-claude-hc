@@ -38,3 +38,15 @@ export const HQ_ORG_SLUG = "hq-claude-clearinghouse";
 // than this after the previous attempt, and the third failed pull in a month deactivates the person.
 export const AUTOPAY_MAX_FAILURES = 3;
 export const AUTOPAY_RETRY_GAP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Reads the DISABLE_BILLING switch, which stops the bot's scheduled billing runs and auto-pay
+ * pulls. Payment detection, invites and manual admin actions keep working.
+ * @param value - The raw environment variable.
+ * @returns True for "true" or "1".
+ */
+export function parseDisableBilling(value: string | undefined): boolean {
+  return value === "true" || value === "1";
+}
+
+export const DISABLE_BILLING = parseDisableBilling(process.env.DISABLE_BILLING);

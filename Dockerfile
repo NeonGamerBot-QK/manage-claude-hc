@@ -10,10 +10,9 @@ COPY . .
 
 # The dashboard must listen on all interfaces to be reachable through the published port.
 ENV DASH_HOST=0.0.0.0 \
-  DASH_PORT=3100 \
-  AUTOPAY_DB_PATH=/data/autopay.sqlite
+  DASH_PORT=3100
 
-RUN mkdir -p /data && chown -R bun:bun /data /app
+RUN chown -R bun:bun /app
 USER bun
 
 EXPOSE 3100

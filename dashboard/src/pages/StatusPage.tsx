@@ -1,4 +1,4 @@
-import type { BotStatus, PublicStatus } from "../../types";
+import type { BotStatus } from "../../types";
 import { api } from "../lib/api";
 import { formatDate, formatRelative } from "../lib/format";
 import { useResource } from "../lib/hooks";
@@ -7,11 +7,9 @@ import { PageHeader } from "../components/PageHeader";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
 
-/** `memberView` shows the member-safe status (no configuration table). */
-export function StatusPage({ memberView = false }: { memberView?: boolean }) {
-  const status = useResource<PublicStatus | BotStatus>(
-    memberView ? api.publicStatus : api.status,
-  );
+/** Admin-only: how the bot is configured and when it last ran. */
+export function StatusPage() {
+  const status = useResource<BotStatus>(api.status);
   const data = status.data;
   return (
     <>
@@ -65,7 +63,7 @@ export function StatusPage({ memberView = false }: { memberView?: boolean }) {
           </Card>
         </div>
       )}
-      {data && "config" in data && (
+      {data && (
         <Card
           title="Configuration"
           description="Read from modules/config.ts and the environment"

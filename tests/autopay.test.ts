@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { AUTOPAY_MAX_FAILURES, AUTOPAY_RETRY_GAP_MS } from "../modules/config";
 import { AutopayStore, SecretBox } from "../modules/autopayStore";
+import { createMemoryTables } from "./memoryTables";
 import {
   buildTransferName,
   runAutopayCycle,
@@ -32,13 +33,13 @@ describe("SecretBox", () => {
 
 describe("AutopayStore", () => {
   test("keeps tokens encrypted at rest but readable through the API", async () => {
-    const store = new AutopayStore(":memory:", new SecretBox("k"));
+    const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
     await store.saveLogin(USER, {
       accessToken: "access-1",
       refreshToken: "refresh-1",
       hcbUserName: "Ada",
     });
-    store.setSource(USER, {
+    await store.setSource(USER, {
       orgId: "org_1",
       orgName: "My Club",
       enabled: true,
@@ -56,10 +57,10 @@ describe("AutopayStore", () => {
     ).toEqual([USER]);
   });
   test("reconnecting keeps the org choice and clears needs-reconnect", async () => {
-    const store = new AutopayStore(":memory:", new SecretBox("k"));
+    const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
     await store.saveLogin(USER, { accessToken: "a", refreshToken: "r" });
-    store.setSource(USER, { orgId: "org_1", orgName: "Club", enabled: true });
-    store.setNeedsReconnect(USER, true);
+    await store.setSource(USER, { orgId: "org_1", orgName: "Club", enabled: true });
+    await store.setNeedsReconnect(USER, true);
     await store.saveLogin(USER, { accessToken: "a2", refreshToken: "r2" });
     expect(await store.getAccount(USER)).toMatchObject({
       accessToken: "a2",
@@ -81,13 +82,14 @@ function harness(
     }>;
   } = {},
 ) {
-  const store = new AutopayStore(":memory:", new SecretBox("k"));
+  const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
   const state = {
     now: new Date("2026-11-02T12:00:00Z"),
     paid: false,
     deactivated: false,
   };
   const log = {
+    shortfalls: [] as string[],
     transfers: [] as {
       name: string;
       amountCents: number;
@@ -129,6 +131,9 @@ function harness(
     dmUser: async (_slackId, text) => {
       log.dms.push(text);
     },
+    reportShortfall: async ({ detail }) => {
+      log.shortfalls.push(detail);
+    },
     now: () => state.now,
   };
   const advance = (ms: number) => {
@@ -139,7 +144,7 @@ function harness(
 
 async function enrol(store: AutopayStore) {
   await store.saveLogin(USER, { accessToken: "a", refreshToken: "r" });
-  store.setSource(USER, {
+  await store.setSource(USER, {
     orgId: "org_src",
     orgName: "Source Org",
     enabled: true,
@@ -179,7 +184,7 @@ describe("auto-pay engine", () => {
     await runAutopayCycle(done.deps, false);
     await runAutopayCycle(done.deps, false);
     expect(done.log.transfers).toHaveLength(1);
-    expect(done.store.listAttempts(USER, MONTH)[0]!.outcome).toBe("settled");
+    expect((await done.store.listAttempts(USER, MONTH))[0]!.outcome).toBe("settled");
   });
 
   test("skips people who already paid or are deactivated", async () => {
@@ -194,7 +199,7 @@ describe("auto-pay engine", () => {
   test("a dry run moves no money and records nothing", async () => {
     await runAutopayCycle(env.deps, true);
     expect(env.log.transfers).toHaveLength(0);
-    expect(env.store.listAttempts(USER, MONTH)).toHaveLength(0);
+    expect(await env.store.listAttempts(USER, MONTH)).toHaveLength(0);
   });
 });
 
@@ -240,7 +245,7 @@ describe("three strikes", () => {
     await enrol(env.store);
     await runAutopayCycle(env.deps, false); // submitted
     await runAutopayCycle(env.deps, false); // found rejected -> failure 1
-    const attempts = env.store.listAttempts(USER, MONTH);
+    const attempts = await env.store.listAttempts(USER, MONTH);
     expect(attempts[0]!.outcome).toBe("declined");
     expect(env.log.dms).toHaveLength(1);
 
@@ -271,5 +276,25 @@ describe("three strikes", () => {
     await runAutopayCycle(env.deps, false);
     expect(env.log.deactivations).toHaveLength(1);
     expect(env.log.transfers).toHaveLength(AUTOPAY_MAX_FAILURES);
+  });
+});
+
+describe("shortfall reporting", () => {
+  async function runFailing(message: string) {
+    const env = harness({
+      createTransfer: async () => {
+        throw new HcbRefusedError(message);
+      },
+    });
+    await enrol(env.store);
+    await runAutopayCycle(env.deps, false);
+    return env.log.shortfalls;
+  }
+
+  test("an autonomous pull without enough money is reported", async () => {
+    expect(await runFailing("You don't have enough money")).toHaveLength(1);
+  });
+  test("other refusals are not", async () => {
+    expect(await runFailing("HCB 403: not allowed")).toHaveLength(0);
   });
 });

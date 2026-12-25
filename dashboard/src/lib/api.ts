@@ -1,5 +1,6 @@
 import type {
   AutopayConfigInput,
+  DevPreview,
   AutopayStatus,
   BotStatus,
   CurrentUser,
@@ -12,7 +13,6 @@ import type {
   PaymentRow,
   OverviewStats,
   PersonView,
-  PublicStatus,
   SelfView,
   SlackUserMatch,
   UserPatch,
@@ -51,8 +51,14 @@ export const api = {
   logout: () => fetch("/logout", { method: "POST" }),
   self: () => request<SelfView>("/api/self"),
   stats: () => request<OverviewStats>("/api/stats"),
-  publicStatus: () => request<PublicStatus>("/api/public-status"),
   autopay: () => request<AutopayStatus>("/api/autopay"),
+  devMode: () => request<{ enabled: boolean }>("/api/dev"),
+  devPreview: () => request<DevPreview>("/api/dev/preview"),
+  devPull: () =>
+    request<{ transferId: string; status: string }>(
+      "/api/dev/pull",
+      send("POST"),
+    ),
   autopayOrgs: () => request<HcbOrgOption[]>("/api/autopay/orgs"),
   saveAutopay: (input: AutopayConfigInput) =>
     request<AutopayStatus>("/api/autopay", send("PUT", input)),

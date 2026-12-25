@@ -241,6 +241,10 @@ export class DemoStore implements DashboardStore {
     return buildPersonView(this.toUserRow(user), this.payments);
   }
 
+  async hasPaymentFlag(): Promise<boolean> {
+    return false;
+  }
+
   async findUserId(identity: Identity): Promise<string | undefined> {
     return matchIdentity(this.users, identity);
   }
@@ -261,6 +265,7 @@ export class DemoStore implements DashboardStore {
       amountUsd,
       code,
       donationUrl: `https://hcb.hackclub.com/donations/start/hq-claude-clearinghouse?amount=${amountUsd * 100}&message=${code}`,
+      monthlyDonationUrl: `https://hcb.hackclub.com/donations/start/hq-claude-clearinghouse?amount=${amountUsd * 100}&monthly=true`,
       transferUrl: `https://hcb.hackclub.com/disbursements/new?amount=${amountUsd * 100}&message=${code}&transfer_type=payment`,
     };
   }

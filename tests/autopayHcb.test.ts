@@ -7,6 +7,7 @@ import {
   isFailedTransferStatus,
 } from "../modules/autopayHcb";
 import { AutopayStore, SecretBox } from "../modules/autopayStore";
+import { createMemoryTables } from "./memoryTables";
 import { HcbConnector } from "../dashboard/server/hcbConnect";
 import { DemoStore } from "../dashboard/server/demoStore";
 
@@ -36,7 +37,7 @@ afterEach(() => {
 });
 
 async function newStore() {
-  const store = new AutopayStore(":memory:", new SecretBox("k"));
+  const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
   await store.saveLogin(USER, {
     accessToken: "old-access",
     refreshToken: "old-refresh",
@@ -156,12 +157,24 @@ describe("AutopayManager", () => {
     { id: "org_hq", name: "HQ", slug: "hq-claude-clearinghouse" },
     { id: "org_a", name: "Zed Club", slug: "zed" },
     { id: "org_b", name: "Alpha Club", slug: "alpha" },
+    { id: "org_c", name: "Member Club", slug: "member-only" },
   ];
   beforeEach(() => {
-    responder = () => Response.json(orgs);
+    responder = (url) => {
+      if (url.endsWith("/user")) return Response.json({ id: "usr_me" });
+      if (url.includes("/user/organizations")) return Response.json(orgs);
+      const role = url.includes("org_c") ? "member" : "manager";
+      // Someone else being a manager must not count for us.
+      return Response.json({
+        users: [
+          { id: "usr_other", role: "manager" },
+          { id: "usr_me", role },
+        ],
+      });
+    };
   });
 
-  test("lists the member's orgs sorted, never offering the clearinghouse itself", async () => {
+  test("lists only managed orgs, sorted and never offering the clearinghouse itself", async () => {
     expect(
       (await new AutopayManager(await newStore()).listOrgs(USER)).map(
         (org) => org.slug,
@@ -174,13 +187,17 @@ describe("AutopayManager", () => {
     const manager = new AutopayManager(store);
     await expect(
       manager.configure(USER, { sourceOrgId: "org_stranger", enabled: true }),
-    ).rejects.toThrow("isn't one of yours");
+    ).rejects.toThrow("manager");
+    await expect(
+      manager.configure(USER, { sourceOrgId: "org_c", enabled: true }),
+    ).rejects.toThrow("manager");
     await expect(
       manager.configure(USER, { sourceOrgId: "org_hq", enabled: true }),
     ).rejects.toThrow();
     const status = await manager.configure(USER, {
       sourceOrgId: "org_a",
-      enabled: true,
+      // Asking for "off" still turns it on.
+      enabled: false,
     });
     expect(status).toMatchObject({
       connected: true,
@@ -202,7 +219,9 @@ describe("AutopayManager", () => {
     );
     expect(url.searchParams.get("state")).toBe("abc");
     expect(url.searchParams.get("client_id")).toBe("client-id");
-    expect(url.searchParams.get("redirect_uri")).toEndWith("/hcb/callback");
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      "http://localhost:3000/auth/hcb",
+    );
   });
 });
 
@@ -233,12 +252,12 @@ describe("HcbConnector", () => {
     expect(
       (
         await handler.callback(
-          new Request("http://localhost:3100/hcb/callback?code=c&state=s"),
+          new Request("http://localhost:3100/auth/hcb?code=c&state=s"),
         )
       ).status,
     ).toBe(400);
     const wrong = await handler.callback(
-      new Request("http://localhost:3100/hcb/callback?code=c&state=bad", {
+      new Request("http://localhost:3100/auth/hcb?code=c&state=bad", {
         headers: { cookie: "dash_hcb_state=good" },
       }),
     );

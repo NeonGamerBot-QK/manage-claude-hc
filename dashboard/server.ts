@@ -7,6 +7,15 @@
 import index from "./index.html";
 import { createApiRoutes } from "./server/api";
 import { AutopayManager, createAutopayStoreFromEnv } from "../modules/autopay";
+import { resolveHcbRedirectUri } from "../modules/hcbRedirect";
+import {
+  buildDevPreview,
+  forceDevPull,
+  isDevMode,
+} from "./server/devPreview";
+import { isSameOrigin } from "./server/api";
+import { MemberHcbClient } from "../modules/autopayHcb";
+import { isInsufficientFunds, reportShortfall } from "../modules/shortfall";
 import { Authenticator, loadAuthConfig, type SessionUser } from "./server/auth";
 import { HcbConnector } from "./server/hcbConnect";
 import { DemoAutopay } from "./server/demoAutopay";
@@ -105,7 +114,71 @@ const authRoutes = {
   "/hcb/connect": {
     GET: hcbConnector?.connect ?? (demoAutopay ? demoConnect : goHome),
   },
-  "/hcb/callback": { GET: hcbConnector?.callback ?? goHome },
+  "/auth/hcb": { GET: hcbConnector?.callback ?? goHome },
+};
+
+const devMode = isDevMode() && !useDemoData;
+const devRoutes = {
+  "/api/dev": { GET: () => Response.json({ enabled: devMode }) },
+  "/api/dev/preview": {
+    GET: async (request: Request) => {
+      const user = devMode ? getUser?.(request) : undefined;
+      if (!user) return Response.json({ error: "Not found." }, { status: 404 });
+      try {
+        const userId = await store.findUserId({
+          email: user.email,
+          slackId: user.slackId,
+        });
+        if (!userId) throw new Error("No Claude user is linked to your login.");
+        const [{ getAutopayTarget }, { getHqDonationLink }] = await Promise.all(
+          [import("../modules/billing"), import("../modules/hcb")],
+        );
+        return Response.json(
+          buildDevPreview(
+            userId,
+            // Dry run: never creates the month's Payments record.
+            await getAutopayTarget(userId, true),
+            await autopay?.getStatus(userId),
+            await getHqDonationLink(),
+          ),
+        );
+      } catch (error) {
+        return Response.json(
+          { error: error instanceof Error ? error.message : String(error) },
+          { status: 500 },
+        );
+      }
+    },
+  },
+};
+
+/** Forces one real pull for whoever is signed in. Dev mode only, and only from this page. */
+const forcePull = async (request: Request): Promise<Response> => {
+  const user = devMode ? getUser?.(request) : undefined;
+  if (!user || !autopayStore || !isSameOrigin(request))
+    return Response.json({ error: "Not found." }, { status: 404 });
+  let userId: string | undefined;
+  try {
+    userId = await store.findUserId({
+      email: user.email,
+      slackId: user.slackId,
+    });
+    if (!userId) throw new Error("No Claude user is linked to your login.");
+    const { getAutopayTarget } = await import("../modules/billing");
+    return Response.json(
+      await forceDevPull(
+        { store: autopayStore, hcb: new MemberHcbClient(autopayStore) },
+        userId,
+        await getAutopayTarget(userId, true),
+      ),
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    // Same follow-up the scheduled cycle does, so it can be tried out from here.
+    if (userId && isInsufficientFunds(detail))
+      await reportShortfall({ userId, email: user.email ?? userId, detail });
+    return Response.json({ error: detail }, { status: 500 });
+  }
 };
 
 const server = Bun.serve({
@@ -117,9 +190,36 @@ const server = Bun.serve({
   routes: {
     ...createApiRoutes(store, getUser, autopay),
     ...authRoutes,
+    ...devRoutes,
+    "/api/dev/pull": { POST: forcePull },
     "/*": index,
   },
   development: process.env.NODE_ENV !== "production",
 });
 
 console.log(`[dashboard] http://${server.hostname}:${server.port}`);
+
+// Locally the registered HCB callback is on port 3000, so pass it on to the dashboard. Cookies are
+// shared across localhost ports, so the sign-in and state cookies still arrive.
+const hcbRedirect = new URL(resolveHcbRedirectUri());
+if (
+  autopayStore &&
+  hcbRedirect.hostname === "localhost" &&
+  Number(hcbRedirect.port) !== PORT
+) {
+  try {
+    Bun.serve({
+      port: Number(hcbRedirect.port),
+      hostname: "127.0.0.1",
+      fetch: (request) =>
+        Response.redirect(
+          `http://localhost:${PORT}/auth/hcb${new URL(request.url).search}`,
+        ),
+    });
+  } catch (error) {
+    console.warn(
+      `[dashboard] Port ${hcbRedirect.port} is busy, so connecting HCB won't finish locally:`,
+      error,
+    );
+  }
+}

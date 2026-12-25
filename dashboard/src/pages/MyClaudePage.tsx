@@ -63,10 +63,23 @@ export function MyClaudePage() {
             >
               Donate instead <ExternalLink size={14} />
             </a>
+            <a
+              className="btn btn-outline"
+              href={pay.monthlyDonationUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Donate monthly <ExternalLink size={14} />
+            </a>
             <a className="btn btn-outline" href="#/autopay">
               Set up auto-pay
             </a>
           </div>
+          <p className="stat-note">
+            Donating monthly charges you today, then every month. Keep the donor
+            name as filled in (not anonymous) so it can be matched, and don't use it
+            together with auto-pay.
+          </p>
           <p className="stat-note">
             Transferring from an HCB org? Set it as a <em>Payment</em> in the{" "}
             <em>Software / subscriptions</em> category.

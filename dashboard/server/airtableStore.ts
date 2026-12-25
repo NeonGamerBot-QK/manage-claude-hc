@@ -303,6 +303,12 @@ export class AirtableStore implements DashboardStore {
       .sort((a, b) => a.email.localeCompare(b.email));
   }
 
+  async hasPaymentFlag(userId: string): Promise<boolean> {
+    const { users } = await this.loadRows();
+    const record = users.find((candidate) => candidate.id === userId);
+    return Boolean(record?.fields["No Payment history"]);
+  }
+
   async getPersonView(userId: string): Promise<PersonView> {
     const { users, orgNames, paymentRows, currentPayments } =
       await this.loadRows();
@@ -347,6 +353,7 @@ export class AirtableStore implements DashboardStore {
       amountUsd: info.amountDueMonthly,
       code: info.displayCode,
       donationUrl: info.donationUrl,
+      monthlyDonationUrl: info.monthlyDonationUrl,
       transferUrl: info.transferUrl,
     };
   }

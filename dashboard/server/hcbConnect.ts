@@ -1,6 +1,6 @@
 /**
  * "Connect your HCB" for members: /hcb/connect sends the signed-in member to HCB to approve
- * access, /hcb/callback receives the code and stores their own tokens (encrypted) for auto-pay.
+ * access, /auth/hcb receives the code and stores their own tokens (encrypted) for auto-pay.
  * Same shape as the Hack Club Auth flow in auth.ts: a random state in an HttpOnly cookie,
  * checked on the way back.
  */

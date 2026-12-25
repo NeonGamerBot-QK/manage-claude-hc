@@ -25,6 +25,7 @@ import {
   TEST_EMAIL,
   DRY_RUN,
   SKIP_SLACK,
+  DISABLE_BILLING,
   POLL_INTERVAL_MS,
   BILLING_CHECK_INTERVAL_MS,
 } from "./modules/config";
@@ -36,6 +37,11 @@ if (DRY_RUN)
 else if (SKIP_SLACK)
   console.log(
     "[startup] DRY RUN MODE (2) — real Airtable/demotion actions, Slack DMs suppressed",
+  );
+
+if (DISABLE_BILLING)
+  console.log(
+    "[startup] DISABLE_BILLING is set — no scheduled billing runs or auto-pay pulls",
   );
 
 // Track processed transaction IDs to avoid double-handling
@@ -135,6 +141,7 @@ async function runDailyChecks(): Promise<void> {
  * touches the file, so previewing doesn't use up the week.
  */
 async function runBillingIfDue(): Promise<void> {
+  if (DISABLE_BILLING) return;
   if (!(await isBillingRunDue())) return;
 
   if (!DRY_RUN) await recordBillingRun();
@@ -147,7 +154,7 @@ const autopayDeps = autopayStore
   ? await createDefaultDeps(autopayStore)
   : undefined;
 async function runAutopay(): Promise<void> {
-  if (!autopayDeps) return;
+  if (DISABLE_BILLING || !autopayDeps) return;
   try {
     await runAutopayCycle(autopayDeps, DRY_RUN);
   } catch (err) {
@@ -164,7 +171,7 @@ await pollHqTransactions();
 await ensureBillingStateFile();
 // Billing is NOT run at startup — it runs once a week via runBillingIfDue. The one exception is a
 // dry run, which previews a cycle immediately (it never writes the state file).
-if (DRY_RUN) await runDailyChecks();
+if (DRY_RUN && !DISABLE_BILLING) await runDailyChecks();
 await pollPendingInvites();
 
 setInterval(pollHqTransactions, POLL_INTERVAL_MS);

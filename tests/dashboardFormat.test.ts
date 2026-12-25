@@ -6,8 +6,8 @@ describe("buildHcbTransactionUrl", () => {
     expect(buildHcbTransactionUrl("txn_abc123")).toBe(
       "https://hcb.hackclub.com/transactions/abc123",
     ));
-  test("keeps an ID that has no prefix", () =>
-    expect(buildHcbTransactionUrl("abc123")).toBe(
-      "https://hcb.hackclub.com/transactions/abc123",
+  test("sends donation IDs to hcbscan", () =>
+    expect(buildHcbTransactionUrl("don_abc123")).toBe(
+      "https://hcbscan.3kh0.net/txn/don_abc123",
     ));
 });

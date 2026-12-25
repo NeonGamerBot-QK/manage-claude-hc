@@ -51,9 +51,13 @@ export function shortMonth(month: string): string {
 
 /**
  * Builds the HCB page URL for a transaction. HCB's path takes the ID without its "txn_" prefix.
+ * Other IDs ("don_…" donations) aren't transaction IDs, so those still go through hcbscan.
  * @param txnId - The stored transaction ID, e.g. "txn_abc123".
  * @returns The transaction's URL on hcb.hackclub.com.
  */
 export function buildHcbTransactionUrl(txnId: string): string {
-  return `https://hcb.hackclub.com/transactions/${encodeURIComponent(txnId.trim().replace(/^txn_/, ""))}`;
+  const id = txnId.trim();
+  if (!id.startsWith("txn_"))
+    return `https://hcbscan.3kh0.net/txn/${encodeURIComponent(id)}`;
+  return `https://hcb.hackclub.com/transactions/${encodeURIComponent(id.slice(4))}`;
 }

@@ -17,6 +17,7 @@ import { PaymentsPage } from "./src/pages/PaymentsPage";
 import { StatusPage } from "./src/pages/StatusPage";
 import { UsersPage } from "./src/pages/UsersPage";
 
+import { AutopayPrompt } from "./src/components/AutopayPrompt";
 function NotFound() {
   return (
     <p className="muted">
@@ -63,12 +64,12 @@ function SignedInApp({ me }: { me: CurrentUser }) {
     payments: <PaymentsPage key="payments" search={search} />,
     invites: <InvitesPage key="invites" search={search} />,
     orgs: <OrgsPage key="orgs" />,
+    status: <StatusPage key="status" />,
   };
   const sharedPages: Record<string, ReactElement> = {
     me: <MyClaudePage key="me" />,
     autopay: <AutopayPage key="autopay" />,
     funding: <FundingStatsPage key="funding" />,
-    status: <StatusPage key="status" memberView={!isAdmin} />,
   };
   const pages = isAdmin ? { ...adminPages, ...sharedPages } : sharedPages;
 
@@ -106,6 +107,7 @@ function SignedInApp({ me }: { me: CurrentUser }) {
       >
         {memberDefault ? sharedPages.me : (pages[route] ?? <NotFound />)}
       </AppShell>
+      <AutopayPrompt route={route} />
     </ToastProvider>
   );
 }

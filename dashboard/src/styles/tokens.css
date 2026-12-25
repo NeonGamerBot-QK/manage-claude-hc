@@ -47,3 +47,14 @@
   --chart-2: #52525b;
   --shadow-sm: none;
 }
+
+/* HCB brand red, taken from hcb.hackclub.com. */
+:root {
+  --hcb-red: #ec3750;
+  --hcb-red-light: #ff5a6f;
+}
+
+/* Marks controls that only exist in dev mode. */
+:root {
+  --dev-green: #16a34a;
+}
