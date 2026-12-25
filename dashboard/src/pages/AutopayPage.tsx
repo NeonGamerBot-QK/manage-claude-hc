@@ -65,8 +65,8 @@ export function AutopayPage() {
         <>
           <Card title="How it works">
             <p style={{ margin: 0 }}>
-              If you got HCB money, your payment will come on time and there will
-              be less issues!
+              If you got HCB money, your payment will come on time and there
+              will be less issues!
             </p>
           </Card>
           {data.needsReconnect && (
@@ -92,9 +92,7 @@ export function AutopayPage() {
                 ? `Connected${data.hcbUserName ? ` as ${data.hcbUserName}` : ""}`
                 : "Not connected"
             }
-            action={
-              <HcbConnectButton connected={data.connected} />
-            }
+            action={<HcbConnectButton connected={data.connected} />}
           >
             {data.connected ? (
               <OrgPicker
@@ -109,7 +107,8 @@ export function AutopayPage() {
               />
             ) : (
               <p className="muted" style={{ margin: 0 }}>
-                You'll be sent to HCB to approve access, then back here to choose an organization.
+                You'll be sent to HCB to approve access, then back here to
+                choose an organization.
               </p>
             )}
             {data.connected && (
