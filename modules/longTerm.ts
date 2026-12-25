@@ -28,7 +28,10 @@ export function buildConfirmationPhrase(months: number): string {
 }
 
 /** The month labels a plan covers, starting at `startMonth`. */
-export function listCoveredMonths(startMonth: string, months: number): string[] {
+export function listCoveredMonths(
+  startMonth: string,
+  months: number,
+): string[] {
   const start = new Date(`1 ${startMonth}`);
   return Array.from({ length: months }, (_, index) =>
     new Date(start.getFullYear(), start.getMonth() + index, 1).toLocaleString(
@@ -42,8 +45,8 @@ export function listCoveredMonths(startMonth: string, months: number): string[] 
 export function coversMonth(plan: LongTermPlan, month: string): boolean {
   return Boolean(
     plan.paidDate &&
-      plan.startMonth &&
-      listCoveredMonths(plan.startMonth, plan.months).includes(month),
+    plan.startMonth &&
+    listCoveredMonths(plan.startMonth, plan.months).includes(month),
   );
 }
 
@@ -82,7 +85,10 @@ export class LongTermStore {
   }
 
   async create(
-    plan: Pick<LongTermPlan, "code" | "userId" | "months" | "premium" | "amountUsd">,
+    plan: Pick<
+      LongTermPlan,
+      "code" | "userId" | "months" | "premium" | "amountUsd"
+    >,
   ): Promise<void> {
     await this.tables.create(LONG_TERM_TABLE, {
       code: plan.code,
