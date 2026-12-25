@@ -8,11 +8,7 @@ import index from "./index.html";
 import { createApiRoutes } from "./server/api";
 import { AutopayManager, createAutopayStoreFromEnv } from "../modules/autopay";
 import { resolveHcbRedirectUri } from "../modules/hcbRedirect";
-import {
-  buildDevPreview,
-  forceDevPull,
-  isDevMode,
-} from "./server/devPreview";
+import { buildDevPreview, forceDevPull, isDevMode } from "./server/devPreview";
 import { isSameOrigin } from "./server/api";
 import { LongTermService } from "./server/longTerm";
 import { LongTermStore } from "../modules/longTerm";
@@ -189,7 +185,10 @@ const longTerm = useDemoData
       new LongTermStore(),
       async (userId) => {
         const { getRecord } = await import("../modules/airtable");
-        const record = await getRecord(process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users", userId);
+        const record = await getRecord(
+          process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users",
+          userId,
+        );
         return {
           email: record.fields["Email"] as string,
           premium: Boolean(record.fields["premium"]),
