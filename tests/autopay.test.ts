@@ -59,7 +59,11 @@ describe("AutopayStore", () => {
   test("reconnecting keeps the org choice and clears needs-reconnect", async () => {
     const store = new AutopayStore(createMemoryTables(), new SecretBox("k"));
     await store.saveLogin(USER, { accessToken: "a", refreshToken: "r" });
-    await store.setSource(USER, { orgId: "org_1", orgName: "Club", enabled: true });
+    await store.setSource(USER, {
+      orgId: "org_1",
+      orgName: "Club",
+      enabled: true,
+    });
     await store.setNeedsReconnect(USER, true);
     await store.saveLogin(USER, { accessToken: "a2", refreshToken: "r2" });
     expect(await store.getAccount(USER)).toMatchObject({
@@ -184,7 +188,9 @@ describe("auto-pay engine", () => {
     await runAutopayCycle(done.deps, false);
     await runAutopayCycle(done.deps, false);
     expect(done.log.transfers).toHaveLength(1);
-    expect((await done.store.listAttempts(USER, MONTH))[0]!.outcome).toBe("settled");
+    expect((await done.store.listAttempts(USER, MONTH))[0]!.outcome).toBe(
+      "settled",
+    );
   });
 
   test("skips people who already paid or are deactivated", async () => {
