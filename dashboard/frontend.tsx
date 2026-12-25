@@ -17,6 +17,7 @@ import { PaymentsPage } from "./src/pages/PaymentsPage";
 import { StatusPage } from "./src/pages/StatusPage";
 import { UsersPage } from "./src/pages/UsersPage";
 
+import { LongTermPage } from "./src/pages/LongTermPage";
 import { AutopayPrompt } from "./src/components/AutopayPrompt";
 function NotFound() {
   return (
@@ -69,6 +70,7 @@ function SignedInApp({ me }: { me: CurrentUser }) {
   const sharedPages: Record<string, ReactElement> = {
     me: <MyClaudePage key="me" />,
     autopay: <AutopayPage key="autopay" />,
+    "long-term": <LongTermPage key="long-term" />,
     funding: <FundingStatsPage key="funding" />,
   };
   const pages = isAdmin ? { ...adminPages, ...sharedPages } : sharedPages;

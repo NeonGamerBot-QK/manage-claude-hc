@@ -11,6 +11,8 @@ export function createMemoryTables(): AutopayTables {
   return {
     async list(table, formula) {
       const userId = formula.match(/^\{user_id\} = "(.*)"$/)?.[1];
+      if (formula === "TRUE()")
+        return [...rowsOf(table)].map(([id, fields]) => ({ id, fields: { ...fields } }));
       return [...rowsOf(table)]
         .map(([id, fields]) => ({ id, fields: { ...fields } }))
         .filter((row) =>

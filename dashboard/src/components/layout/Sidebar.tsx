@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  CalendarRange,
   CreditCard,
   Landmark,
   LayoutDashboard,
@@ -32,6 +33,7 @@ const ACCOUNT_GROUP: NavGroup = {
   items: [
     { route: "me", label: "My Claude", icon: Receipt },
     { route: "autopay", label: "Auto-pay", icon: Landmark },
+    { route: "long-term", label: "Long term payment", icon: CalendarRange },
     { route: "funding", label: "Funding", icon: BarChart3 },
   ],
 };

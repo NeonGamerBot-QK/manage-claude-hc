@@ -6,6 +6,7 @@ import {
 import {
   checkMonthlyPayments,
   recordDetectedPayments,
+  recordLongTermPayments,
 } from "./modules/billing";
 import { checkPendingInvites, describeInvite } from "./modules/invites";
 import {
@@ -76,6 +77,13 @@ async function pollHqTransactions(): Promise<void> {
 }
 
 async function pollPendingInvites(): Promise<void> {
+  // Activate long-term plans first, so the months they cover are recorded in the same pass.
+  try {
+    if (!TEST_MODE) await recordLongTermPayments(DRY_RUN);
+  } catch (err) {
+    console.error("[long-term] payment detection error:", err);
+  }
+
   // Regular (non-invite) users: record payments as they land, so nobody waits on the weekly run.
   try {
     if (!TEST_MODE) {

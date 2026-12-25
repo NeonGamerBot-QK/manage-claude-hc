@@ -1,6 +1,7 @@
 import type {
   AutopayConfigInput,
   DevPreview,
+  LongTermStatus,
   AutopayStatus,
   BotStatus,
   CurrentUser,
@@ -52,6 +53,10 @@ export const api = {
   self: () => request<SelfView>("/api/self"),
   stats: () => request<OverviewStats>("/api/stats"),
   autopay: () => request<AutopayStatus>("/api/autopay"),
+  longTerm: () => request<LongTermStatus>("/api/long-term"),
+  startLongTerm: (input: { months: number; confirmation: string }) =>
+    request<LongTermStatus>("/api/long-term", send("POST", input)),
+  cancelLongTerm: () => request<{ ok: boolean }>("/api/long-term", send("DELETE")),
   devMode: () => request<{ enabled: boolean }>("/api/dev"),
   devPreview: () => request<DevPreview>("/api/dev/preview"),
   devPull: () =>

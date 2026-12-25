@@ -13,6 +13,7 @@ import type {
 import type { SessionUser } from "./auth";
 
 import { needsAutopaySetup } from "./autopayPrompt";
+import type { LongTermService } from "./longTerm";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SLACK_ID_PATTERN = /^[UW][A-Z0-9]+$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -210,6 +211,7 @@ export function createApiRoutes(
   store: DashboardStore,
   getUser?: (request: Request) => SessionUser | undefined,
   autopay?: AutopayService,
+  longTerm?: LongTermService,
 ) {
   type ApiRequest = Request & { params: Record<string, string> };
 
@@ -307,6 +309,28 @@ export function createApiRoutes(
       }, member),
     },
     "/api/stats": { GET: handle(() => store.getPublicStats(), member) },
+    "/api/long-term": {
+      GET: handle(
+        async (_request, user) =>
+          longTerm
+            ? longTerm.getStatus(await requireOwnUserId(user))
+            : { available: false, premium: false, options: [] },
+        member,
+      ),
+      POST: handle(async (request, user) => {
+        if (!longTerm) throw new ValidationError("Long term payment isn't available.");
+        const body = await readJsonObject(request);
+        return longTerm
+          .start(await requireOwnUserId(user), Number(body["months"]), String(body["confirmation"] ?? ""))
+          .catch((error: Error) => {
+            throw new ValidationError(error.message);
+          });
+      }, member),
+      DELETE: handle(async (_request, user) => {
+        await longTerm?.cancel(await requireOwnUserId(user));
+        return { ok: true };
+      }, member),
+    },
     "/api/autopay": {
       GET: handle(
         async (_request, user) =>
@@ -354,11 +378,14 @@ export function createApiRoutes(
       ),
     },
     "/api/users/:id": {
-      PATCH: handle(async (request) =>
-        store.updateUser(
-          requireRecordId(request.params.id),
-          parseUserPatch(await readJsonObject(request)),
-        ),
+      PATCH: handle(async (request) => {
+        const id = requireRecordId(request.params.id);
+        const patch = parseUserPatch(await readJsonObject(request));
+        // A running long-term plan locks the plan type.
+        if (patch.premium !== undefined && (await longTerm?.isLocked(id)))
+          throw new ValidationError("They have a long-term plan, so their plan type is locked.");
+        return store.updateUser(id, patch);
+      }
       ),
       DELETE: handle(async (request) =>
         store.deleteUser(requireRecordId(request.params.id)),

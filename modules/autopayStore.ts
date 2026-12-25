@@ -13,11 +13,11 @@ export interface AutopayTables {
     table: string,
     formula: string,
   ): Promise<{ id: string; fields: Record<string, unknown> }[]>;
-  create(table: string, fields: Record<string, string | boolean>): Promise<string>;
+  create(table: string, fields: Record<string, string | boolean | number>): Promise<string>;
   update(
     table: string,
     id: string,
-    fields: Record<string, string | boolean>,
+    fields: Record<string, string | boolean | number>,
   ): Promise<void>;
   remove(table: string, id: string): Promise<void>;
 }

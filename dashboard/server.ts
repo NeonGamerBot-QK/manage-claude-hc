@@ -14,6 +14,8 @@ import {
   isDevMode,
 } from "./server/devPreview";
 import { isSameOrigin } from "./server/api";
+import { LongTermService } from "./server/longTerm";
+import { LongTermStore } from "../modules/longTerm";
 import { MemberHcbClient } from "../modules/autopayHcb";
 import { isInsufficientFunds, reportShortfall } from "../modules/shortfall";
 import { Authenticator, loadAuthConfig, type SessionUser } from "./server/auth";
@@ -181,6 +183,22 @@ const forcePull = async (request: Request): Promise<Response> => {
   }
 };
 
+const longTerm = useDemoData
+  ? undefined
+  : new LongTermService(
+      new LongTermStore(),
+      async (userId) => {
+        const { getRecord } = await import("../modules/airtable");
+        const record = await getRecord(process.env.AIRTABLE_CLAUDE_USERS_TABLE ?? "Claude Users", userId);
+        return {
+          email: record.fields["Email"] as string,
+          premium: Boolean(record.fields["premium"]),
+          deactivated: Boolean(record.fields["account deactivated"]),
+        };
+      },
+      async () => (await import("../modules/hcb")).getHqDonationLink(),
+    );
+
 const server = Bun.serve({
   port: PORT,
   // Bun closes a connection after 10s of silence by default; cold Airtable/HCB loads can exceed that.
@@ -188,7 +206,7 @@ const server = Bun.serve({
   // Host defaults to loopback; set DASH_HOST=0.0.0.0 only behind auth (e.g. in a container).
   hostname: process.env.DASH_HOST ?? "127.0.0.1",
   routes: {
-    ...createApiRoutes(store, getUser, autopay),
+    ...createApiRoutes(store, getUser, autopay, longTerm),
     ...authRoutes,
     ...devRoutes,
     "/api/dev/pull": { POST: forcePull },

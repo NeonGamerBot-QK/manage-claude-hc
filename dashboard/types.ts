@@ -304,3 +304,21 @@ export interface DevPreview {
     url: string;
   };
 }
+
+/** The member's long-term plan page. */
+export interface LongTermStatus {
+  available: boolean;
+  premium: boolean;
+  options: { months: number; amountUsd: number; phrase: string }[];
+  /** Confirmed but not paid yet. */
+  pending?: LongTermSummary & { donationUrl: string; transferUrl: string };
+  /** Paid and running: the plan type is locked. */
+  active?: LongTermSummary & { startMonth: string; endMonth: string };
+}
+
+export interface LongTermSummary {
+  months: number;
+  amountUsd: number;
+  premium: boolean;
+  code: string;
+}
