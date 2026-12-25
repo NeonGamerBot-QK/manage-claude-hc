@@ -149,7 +149,10 @@ export class MemberHcbClient {
           );
         } catch (error) {
           if (error instanceof HcbReconnectError) throw error;
-          console.warn(`[autopay] couldn't read the role in ${org.slug}:`, error);
+          console.warn(
+            `[autopay] couldn't read the role in ${org.slug}:`,
+            error,
+          );
           return false;
         }
       }),
