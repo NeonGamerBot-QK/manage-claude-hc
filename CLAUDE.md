@@ -106,6 +106,9 @@ For more information, read the Bun API docs in `node_modules/bun-types/docs/**.m
 
 ## Working rules
 
+- **Store everything in Airtable, never SQLite**, including data the app keeps for itself.
+- Add needed env vars to `.env` yourself.
+
 - **Do not clone this repo off the NAS.** Work in this folder.
 - **Focus on improving the dashboard** (`dashboard/`).
 
@@ -116,6 +119,6 @@ For more information, read the Bun API docs in `node_modules/bun-types/docs/**.m
 - `zeon-neon[bot]` adds lint commits to `master` after a push, so fetch before committing.
 - Never commit the members CSV (member data) or `longterm.tzt`.
 - `bun run dash` runs `start.ts`: the dashboard **and** the Slack/billing bot. `bun run dash:only` runs the dashboard alone.
-- No env var disables only billing. `DRY_RUN=true` suppresses the bot's side effects, including billing.
+- `DISABLE_BILLING=true` skips scheduled billing runs and auto-pay pulls. `DRY_RUN=true` suppresses all of the bot's side effects.
 - Dashboard admins come only from `DASH_ADMIN_SLACK_IDS` / `DASH_ADMIN_EMAILS`. `ADMIN_SLACK_ID` in `modules/config.ts` is for the bot.
 - `bunx tsc --noEmit` hung on 2026-12-24; types are unverified.
