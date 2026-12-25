@@ -77,8 +77,8 @@ export function MyClaudePage() {
           </div>
           <p className="stat-note">
             Donating monthly charges you today, then every month. Keep the donor
-            name as filled in (not anonymous) so it can be matched, and don't use it
-            together with auto-pay.
+            name as filled in (not anonymous) so it can be matched, and don't
+            use it together with auto-pay.
           </p>
           <p className="stat-note">
             Transferring from an HCB org? Set it as a <em>Payment</em> in the{" "}
