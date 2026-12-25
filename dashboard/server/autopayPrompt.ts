@@ -8,7 +8,10 @@ import type { AutopayStatus } from "../types";
  */
 export function needsAutopaySetup(
   flagged: boolean,
-  status: Pick<AutopayStatus, "available" | "connected" | "enabled" | "needsReconnect">,
+  status: Pick<
+    AutopayStatus,
+    "available" | "connected" | "enabled" | "needsReconnect"
+  >,
 ): boolean {
   if (!flagged || !status.available) return false;
   return !status.connected || !status.enabled || status.needsReconnect;
