@@ -31,8 +31,16 @@ export function LongTermPage() {
 
   return (
     <>
-      <PageHeader title="Long term payment" subtitle="Pay for 6 or 12 months at once" />
-      {status.error && <ErrorNote message={status.error} onRetry={() => void status.reload()} />}
+      <PageHeader
+        title="Long term payment"
+        subtitle="Pay for 6 or 12 months at once"
+      />
+      {status.error && (
+        <ErrorNote
+          message={status.error}
+          onRetry={() => void status.reload()}
+        />
+      )}
       {data && !data.available && (
         <Card>
           <p>Long term payment isn't available on this server.</p>
@@ -43,7 +51,8 @@ export function LongTermPage() {
           <p>
             You're covered from <strong>{data.active.startMonth}</strong> to{" "}
             <strong>{data.active.endMonth}</strong> on the{" "}
-            {data.active.premium ? "premium" : "standard"} plan. It can't be changed until then.
+            {data.active.premium ? "premium" : "standard"} plan. It can't be
+            changed until then.
           </p>
         </Card>
       )}
@@ -54,18 +63,32 @@ export function LongTermPage() {
         >
           <p>
             <strong>
-              Once this payment arrives, you cannot change your plan type until the{" "}
-              {data.pending.months} months are over.
+              Once this payment arrives, you cannot change your plan type until
+              the {data.pending.months} months are over.
             </strong>
           </p>
           <div className="row" style={{ flexWrap: "wrap" }}>
-            <a className="btn" href={data.pending.transferUrl} target="_blank" rel="noreferrer">
+            <a
+              className="btn"
+              href={data.pending.transferUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
               Transfer from your HCB org <ExternalLink size={14} />
             </a>
-            <a className="btn btn-outline" href={data.pending.donationUrl} target="_blank" rel="noreferrer">
+            <a
+              className="btn btn-outline"
+              href={data.pending.donationUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
               Donate instead <ExternalLink size={14} />
             </a>
-            <Button variant="outline" disabled={busy} onClick={() => void run(api.cancelLongTerm)}>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => void run(api.cancelLongTerm)}
+            >
               Cancel
             </Button>
           </div>
@@ -75,7 +98,9 @@ export function LongTermPage() {
         <PlanForm
           status={data}
           busy={busy}
-          onConfirm={(months, confirmation) => void run(() => api.startLongTerm({ months, confirmation }))}
+          onConfirm={(months, confirmation) =>
+            void run(() => api.startLongTerm({ months, confirmation }))
+          }
         />
       )}
     </>
@@ -97,7 +122,10 @@ function PlanForm({
   const choice = status.options.find((option) => option.months === months);
 
   return (
-    <Card title="Choose a length" description={`You're on the ${status.premium ? "premium" : "standard"} plan`}>
+    <Card
+      title="Choose a length"
+      description={`You're on the ${status.premium ? "premium" : "standard"} plan`}
+    >
       <div className="row" style={{ flexWrap: "wrap" }}>
         {status.options.map((option) => (
           <Button
@@ -123,8 +151,9 @@ function PlanForm({
         >
           <p style={{ margin: 0 }}>
             <strong>
-              Warning: once you pay, you cannot change your plan type until the {choice.months}{" "}
-              months are over. Cancel any monthly donation too, or it will keep charging you.
+              Warning: once you pay, you cannot change your plan type until the{" "}
+              {choice.months} months are over. Cancel any monthly donation too,
+              or it will keep charging you.
             </strong>
           </p>
           <label className="stack" style={{ gap: "0.375rem" }}>
@@ -139,7 +168,9 @@ function PlanForm({
             />
           </label>
           <div>
-            <Button type="submit" disabled={busy || typed !== choice.phrase}>Confirm {choice.months} months</Button>
+            <Button type="submit" disabled={busy || typed !== choice.phrase}>
+              Confirm {choice.months} months
+            </Button>
           </div>
         </form>
       )}
